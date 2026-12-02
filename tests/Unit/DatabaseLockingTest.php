@@ -116,4 +116,45 @@ class DatabaseLockingTest extends TestCase
         }
         $this->assertSame(0, $db->table('pharm_drug_stock_cards')->count());
     }
+    public function test_io_issue_dialog_uses_hospital_stock_at_the_issuing_location(): void
+    {
+        $db = DB::connection('hospital');
+        $db->getSchemaBuilder()->create('pharm_drug_stocks', function (Blueprint $table) {
+            $table->string('dmdcomb');
+            $table->integer('dmdctr');
+            $table->integer('loc_code');
+            $table->string('chrgcode');
+            $table->integer('stock_bal');
+            $table->date('exp_date');
+        });
+        $db->getSchemaBuilder()->create('hcharge', function (Blueprint $table) {
+            $table->string('chrgcode');
+            $table->string('chrgdesc');
+        });
+        $db->table('hcharge')->insert(['chrgcode' => 'FUND', 'chrgdesc' => 'Fund']);
+        $base = ['dmdcomb' => 'DRUG', 'dmdctr' => 1, 'loc_code' => 7,
+            'chrgcode' => 'FUND', 'stock_bal' => 12, 'exp_date' => now()->addDays(10)->toDateString()];
+        $db->table('pharm_drug_stocks')->insert([
+            $base,
+            array_replace($base, ['stock_bal' => 3]),
+            array_replace($base, ['loc_code' => 8, 'stock_bal' => 99]),
+            array_replace($base, ['exp_date' => now()->subDay()->toDateString(), 'stock_bal' => 99]),
+            array_replace($base, ['dmdcomb' => 'OTHER', 'stock_bal' => 99]),
+        ]);
+        $txn = new \App\Models\Pharmacy\Drugs\InOutTransaction;
+        $txn->forceFill(['dmdcomb' => 'DRUG', 'dmdctr' => 1, 'request_from' => 7,
+            'loc_code' => 8, 'requested_qty' => 5]);
+
+        foreach ([\App\Livewire\Pharmacy\Drugs\IoTransactions::class,
+            \App\Livewire\Pharmacy\Drugs\ViewIoTransRef::class,
+            \App\Livewire\Pharmacy\Drugs\ViewIoTransDate::class] as $componentClass) {
+            $component = new $componentClass;
+            $component->chrgcode = 'STALE';
+            $component->selectRequest($txn);
+            $this->assertCount(1, $component->available_drugs);
+            $this->assertEquals(15, $component->available_drugs[0]->avail);
+            $this->assertSame('', $component->chrgcode);
+            $this->assertTrue($component->issueModal);
+        }
+    }
 }

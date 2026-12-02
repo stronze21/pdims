@@ -225,11 +225,13 @@
                     <label class="label"><span class="label-text">Fund Source (Available stocks)</span></label>
                     <select class="select select-bordered" wire:model="chrgcode">
                         <option value="">Select fund source...</option>
-                        @foreach ($available_drugs as $avail)
+                        @forelse ($available_drugs as $avail)
                             <option value="{{ $avail->chrgcode }}">{{ $avail->chrgdesc }}
                                 ({{ number_format($avail->avail) }} available)
                             </option>
-                        @endforeach
+                        @empty
+                            <option disabled>No unexpired stock available at the issuing location</option>
+                        @endforelse
                     </select>
                 </div>
 
