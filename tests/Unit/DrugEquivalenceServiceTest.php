@@ -31,6 +31,9 @@ beforeEach(function () {
         $table->string('formcode'); $table->string('rtecode');
         $table->string('drug_concat'); $table->string('brandname')->nullable();
         $table->string('dmdstat')->default('A');
+        $table->string('dmdrem')->nullable();
+        $table->decimal('dmdclaimno')->nullable();
+        $table->string('dmdclmuom')->nullable();
         $table->primary(['dmdcomb', 'dmdctr']);
     });
     $schema->create('pharm_drug_equivalence_groups', function (Blueprint $table) {

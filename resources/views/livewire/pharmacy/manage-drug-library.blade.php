@@ -297,7 +297,7 @@
                 <span class="badge badge-ghost badge-sm ml-2">{{ $possibleEquivalenceGroups->count() }} candidates</span>
                 <span class="ml-2 text-xs text-base-content/70">Expand to see exact clinical matches</span>
             </summary>
-            <p class="px-4 pb-3 text-xs text-base-content/70">Ungrouped active drugs sharing the exact generic, dose, strength, form, and route.</p>
+            <p class="px-4 pb-3 text-xs text-base-content/70">Ungrouped drugs sharing the exact generic, dose, strength, form, and route.</p>
             <div class="max-h-72 overflow-y-auto overscroll-contain border-t border-base-300" tabindex="0" role="region" aria-label="Potential equivalent groups">
                 @forelse ($possibleEquivalenceGroups as $possibleGroup)
                     <div wire:key="possible-equivalence-{{ $possibleGroup->fingerprint }}"

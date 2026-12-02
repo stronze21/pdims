@@ -25,7 +25,7 @@ class DrugEquivalenceService
             ->select('eq.*')->first();
     }
 
-    public function members(int $groupId, bool $activeDrugsOnly = true): Collection
+    public function members(int $groupId, bool $activeDrugsOnly = false): Collection
     {
         return $this->db()->table('pharm_drug_equivalence_members as member')
             ->join('hdmhdr as drug', function ($join) {
@@ -54,7 +54,7 @@ class DrugEquivalenceService
                     ->where('stock.loc_code', '=', $location)->where('stock.stock_bal', '>', 0)
                     ->where('stock.exp_date', '>', now());
             })
-            ->where('member.group_id', $group->id)->where('drug.dmdstat', 'A')
+            ->where('member.group_id', $group->id)
             ->select('drug.dmdcomb', 'drug.dmdctr', 'drug.brandname')->selectRaw("{$description} AS drug_concat")
             ->selectRaw('SUM(stock.stock_bal) as total_stock')
             ->groupBy('drug.dmdcomb', 'drug.dmdctr', 'drug.brandname', 'drug.grpcode', 'drug.dmdnost',
@@ -155,7 +155,7 @@ class DrugEquivalenceService
     {
         $group = $this->lockedGroup($groupId);
         $canonical = $this->drug($group->canonical_dmdcomb, $group->canonical_dmdctr, true);
-        $all = $this->drugQuery()->where('drug.dmdstat', 'A')
+        $all = $this->drugQuery()
             ->when($search, fn ($q) => $q->whereRaw(DrugDescription::fromMaster('drug', $this->db()->getDriverName()).' like ?', ['%'.$search.'%']))
             ->whereNotExists(function ($q) {
                 $q->selectRaw('1')->from('pharm_drug_equivalence_members as used')
@@ -170,7 +170,7 @@ class DrugEquivalenceService
 
     public function possibleGroups(string $search = '', int $limit = 50): Collection
     {
-        $drugs = $this->drugQuery()->where('drug.dmdstat', 'A')
+        $drugs = $this->drugQuery()
             ->whereNotExists(function ($q) {
                 $q->selectRaw('1')->from('pharm_drug_equivalence_members as used')
                     ->whereColumn('used.dmdcomb', 'drug.dmdcomb')->whereColumn('used.dmdctr', 'drug.dmdctr');
@@ -208,7 +208,7 @@ class DrugEquivalenceService
             throw ValidationException::withMessages(['equivalence' => 'This drug already belongs to an equivalence group.']);
         }
 
-        return $this->drugQuery()->where('drug.dmdstat', 'A')
+        return $this->drugQuery()
             ->whereNotExists(function ($q) {
                 $q->selectRaw('1')->from('pharm_drug_equivalence_members as used')
                     ->whereColumn('used.dmdcomb', 'drug.dmdcomb')->whereColumn('used.dmdctr', 'drug.dmdctr');
@@ -268,7 +268,7 @@ class DrugEquivalenceService
             return collect();
         }
 
-        return $this->drugQuery()->where('drug.dmdstat', 'A')
+        return $this->drugQuery()
             ->where(function ($query) use ($search) {
                 $query->where('drug.dmdcomb', 'like', '%'.trim($search).'%')
                     ->orWhere('drug.brandname', 'like', '%'.trim($search).'%')
@@ -310,8 +310,8 @@ class DrugEquivalenceService
             [$comb, $ctr] = array_pad(explode('|', $key, 2), 2, '');
             $drug = $this->drugQuery()->where('drug.dmdcomb', $comb)->where('drug.dmdctr', $ctr)
                 ->when($lock, fn ($query) => $query->lockForUpdate())->first();
-            if (! $drug || $drug->dmdstat !== 'A' || $this->groupFor($comb, $ctr, false)) {
-                throw ValidationException::withMessages(['manualEquivalence' => 'A selected drug is missing, inactive, or already grouped. Refresh your selection.']);
+            if (! $drug || $this->groupFor($comb, $ctr, false)) {
+                throw ValidationException::withMessages(['manualEquivalence' => 'A selected drug is missing or already grouped. Refresh your selection.']);
             }
 
             return $drug;
