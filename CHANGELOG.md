@@ -4,6 +4,8 @@
 
 ### Errors and fixes
 
+- All authorized users can dispense for the same patient without exclusive patient ownership, access recovery or Finish dispensing. Patient/encounter validation, order checks and stock safeguards remain enforced.
+
 - Fixed adding ordinary or prescribed items resetting dispensing ownership to blocked. All broad dispensing form resets now retain patient/encounter, ownership and linked-queue context while clearing form inputs. Ownership initialization stays quiet until access checks finish.
 
 - Removed explicit order-row locks from ownership-protected dispensing issuance, returns and UDDDS processing. Stock safeguards remain. Unchanged ownership heartbeat and automatic recovery checks do not redraw the dispensing page.
