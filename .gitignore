@@ -67,3 +67,5 @@ auth.json
 /docs/manuals/*
 !/docs/manuals/concurrent-dispensing.md
 !/docs/manuals/mobile-navigation.md
+
+!/tests/Standalone/DispensingSchemaAvailabilityTest.php

@@ -359,6 +359,27 @@ class DispensingEncounter extends Component
         return app(\App\Services\Pharmacy\DrugClinicalService::class)->checkEncounter($this->decryptEnccode(), $selected);
     }
 
+    public function hydrate()
+    {
+        $this->loadDispensingPrescriptionRelations();
+    }
+
+    /** Livewire restores model IDs; batch the relations needed by actions and rows. */
+    protected function loadDispensingPrescriptionRelations(): void
+    {
+        $relations = [
+            'active_prescription' => ['data_active.dm', 'data_active.employee'],
+            'active_prescription_all' => ['data.dm', 'data.employee'],
+            'extra_prescriptions' => ['data_active.dm', 'data_active.employee', 'employee'],
+            'extra_prescriptions_all' => ['data.dm', 'data.employee', 'employee'],
+        ];
+        foreach ($relations as $property => $paths) {
+            if ($this->{$property} instanceof \Illuminate\Database\Eloquent\Collection) {
+                $this->{$property}->loadMissing($paths);
+            }
+        }
+    }
+
     #[Layout('layouts.dispensing')]
     public function render()
     {
@@ -370,6 +391,8 @@ class DispensingEncounter extends Component
                 'summaries' => [],
             ]);
         }
+
+        $this->loadDispensingPrescriptionRelations();
 
         $enccode = $this->decryptEnccode();
 
@@ -1912,7 +1935,7 @@ class DispensingEncounter extends Component
 
     private function loadPrescriptions(string $enccode, $encounter): void
     {
-        $this->active_prescription = Prescription::where('enccode', $enccode)->has('data_active')->get();
+        $this->active_prescription = Prescription::where('enccode', $enccode)->with('data_active')->has('data_active')->get();
         $this->active_prescription_all = Prescription::where('enccode', $enccode)->with('data')->get();
 
         $past_log = match ($encounter->toecode) {
