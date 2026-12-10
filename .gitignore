@@ -53,3 +53,17 @@ auth.json
 
 !/tests/Unit/DatabaseLockingTest.php
 !/tests/Unit/SubmissionDomainTest.php
+
+# Database-free inventory checks and the corresponding operator guide.
+!/tests/Standalone/
+/tests/Standalone/*
+!/tests/Standalone/InventoryMutationTest.php
+!/tests/Standalone/DispensingClaimTest.php
+!/tests/Standalone/dispensing-presence.test.cjs
+/storage/framework/dispensing-claims/
+!/docs/
+/docs/*
+!/docs/manuals/
+/docs/manuals/*
+!/docs/manuals/concurrent-dispensing.md
+!/docs/manuals/mobile-navigation.md

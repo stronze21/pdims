@@ -10,6 +10,12 @@
 
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 
+    <style>
+        @media (max-width:1023px) {
+            body.pdims-theme { padding-bottom:calc(80px + env(safe-area-inset-bottom)); }
+            [data-mobile-shortcuts] > * { min-width:44px;min-height:48px;flex-direction:column;gap:2px;font-size:12px; }
+        }
+    </style>
     @livewireStyles
 
 </head>
@@ -20,12 +26,15 @@
     <x-mary-nav sticky full-width class="brand-navbar">
         <x-slot:brand>
             {{-- Drawer toggle for sidebar --}}
-            <label for="main-drawer" class="mr-3 lg:hidden">
+            <button type="button" class="mr-3 lg:hidden btn btn-ghost btn-square" style="min-width:44px;min-height:44px;"
+                aria-label="Open navigation" aria-controls="main-drawer" x-data="{ expanded: false }" x-bind:aria-expanded="expanded"
+                x-on:click="const drawer = document.getElementById('main-drawer'); drawer.click(); expanded = drawer.checked"
+                x-on:change.window="if ($event.target.id === 'main-drawer') expanded = $event.target.checked">
                 <x-mary-icon name="o-bars-3" class="cursor-pointer" />
-            </label>
+            </button>
 
             {{-- Brand Name --}}
-            <a href="{{ route('dashboard') }}" class="flex items-center gap-3" aria-label="Pharmacy home"><img src="{{ asset('images/hospital-logo.png') }}" alt="" class="h-9 w-9 object-contain"><span class="text-lg font-semibold tracking-tight text-primary">{{ config('app.name') }}</span></a>
+            <a href="{{ route('dashboard') }}" class="flex items-center gap-3" aria-label="Pharmacy home"><img src="{{ asset('images/hospital-logo.png') }}" alt="" class="h-9 w-9 object-contain"><span class="hidden sm:inline text-lg font-semibold tracking-tight text-primary">{{ config('app.name') }}</span></a>
         </x-slot:brand>
 
         {{-- Right Side Actions --}}
@@ -213,7 +222,23 @@
     </x-mary-main>
 
     {{-- TABLET / MOBILE BOTTOM NAV WITH SLIDE-UP DRAWER --}}
-    <div x-data="{ openMore: false }" class="lg:hidden">
+    <div x-data="{ openMore: false, previousOverflow: '', resizeHandler: null,
+        init() {
+            this.$watch('openMore', value => {
+                if (value) { this.previousOverflow = document.body.style.overflow; document.body.style.overflow = 'hidden'; this.$nextTick(() => this.$refs.closeMore.focus()); }
+                else { document.body.style.overflow = this.previousOverflow; this.$refs.moreToggle.focus(); }
+            });
+            this.resizeHandler = () => { if (window.innerWidth >= 1024) this.openMore = false; };
+            window.addEventListener('resize', this.resizeHandler);
+        },
+        trap(event) {
+            const items = [...this.$refs.morePanel.querySelectorAll('a[href],button:not([disabled])')].filter(item => item.offsetParent !== null);
+            if (!items.length) return;
+            if (event.shiftKey &amp;&amp; document.activeElement === items[0]) { event.preventDefault(); items[items.length - 1].focus(); }
+            else if (!event.shiftKey &amp;&amp; document.activeElement === items[items.length - 1]) { event.preventDefault(); items[0].focus(); }
+        },
+        destroy() { window.removeEventListener('resize', this.resizeHandler); if (this.openMore) document.body.style.overflow = this.previousOverflow; }
+    }" x-on:keydown.escape.window="openMore = false" class="lg:hidden">
 
         {{-- Backdrop --}}
         <div x-cloak
@@ -232,7 +257,7 @@
             x-transition:leave="transition ease-in duration-200"
             x-transition:leave-start="translate-y-0"
             x-transition:leave-end="translate-y-full"
-            class="fixed bottom-0 left-0 right-0 z-50 rounded-t-2xl border-t bg-base-100 shadow-2xl">
+            class="fixed bottom-0 left-0 right-0 z-50 rounded-t-2xl border-t bg-base-100 shadow-2xl" id="mobile-more-panel" x-ref="morePanel" role="dialog" aria-modal="true" aria-labelledby="mobile-more-title" x-on:keydown.tab="trap($event)" x-on:click="if ($event.target.closest('a')) openMore = false">
 
             {{-- Drawer Handle --}}
             <div class="flex justify-center py-2">
@@ -241,14 +266,14 @@
 
             {{-- Drawer Header --}}
             <div class="flex items-center justify-between px-4 pb-2">
-                <h3 class="text-sm font-semibold">More Actions</h3>
-                <button class="btn btn-ghost btn-xs" x-on:click="openMore = false">
+                <h3 id="mobile-more-title" class="text-lg font-semibold">Navigation</h3>
+                <button type="button" x-ref="closeMore" aria-label="Close navigation" class="btn btn-ghost btn-square" style="min-width:44px;min-height:44px;" x-on:click="openMore = false">
                     <x-heroicon-o-x-mark class="w-4 h-4" />
                 </button>
             </div>
 
             {{-- Drawer Content --}}
-            <div class="max-h-[65vh] overflow-y-auto px-4 pb-6">
+            <div class="overflow-y-auto px-4" style="max-height:70dvh;overscroll-behavior:contain;padding-bottom:calc(24px + env(safe-area-inset-bottom));">
                 <div class="grid grid-cols-3 gap-3 sm:grid-cols-4">
 
                     @can('view-prescriptions')
@@ -376,8 +401,8 @@
         </div>
 
         {{-- Bottom Nav --}}
-        <div class="fixed bottom-0 left-0 right-0 z-30 border-t bg-base-100 shadow-inner">
-            <div class="flex items-center justify-around px-2 py-2">
+        <div class="fixed bottom-0 left-0 right-0 z-30 border-t bg-base-100 shadow-inner" style="padding-bottom:env(safe-area-inset-bottom);" role="navigation" aria-label="Mobile shortcuts">
+            <div data-mobile-shortcuts class="flex items-center justify-around px-2 py-2">
 
                 <x-mary-button
                     flat
@@ -394,18 +419,10 @@
                 @endcan
 
                 @can('view-prescriptions')
-                    <button
-                        class="btn btn-primary btn-circle btn-lg -mt-8 shadow-xl"
-                        onclick="const width = screen.availWidth;
-                            const height = screen.availHeight;
-                            window.open(
-                                '{{ route('dispensing.view.enctr') }}',
-                                'dispensingApp',
-                                `toolbar=no,menubar=no,location=no,status=no,width=${width},height=${height},left=0,top=0`
-                            );
-                            return false;">
-                        <x-heroicon-o-clipboard-document-list class="w-6 h-6" />
-                    </button>
+                    <a href="{{ route('dispensing.view.enctr') }}" class="btn btn-primary flex-col gap-0" style="min-width:52px;min-height:52px;" aria-label="Open dispensing" aria-current="{{ request()->routeIs('dispensing.*') ? 'page' : 'false' }}">
+                        <x-heroicon-o-clipboard-document-list class="w-5 h-5" />
+                        <span class="text-xs">Dispense</span>
+                    </a>
                 @endcan
 
                 @can('view-patients')
@@ -416,7 +433,7 @@
                         link="{{ route('records.patients.index') }}" />
                 @endcan
 
-                <button class="btn btn-ghost btn-sm flex flex-col gap-0"
+                <button type="button" x-ref="moreToggle" class="btn btn-ghost flex flex-col gap-0" style="min-width:44px;min-height:48px;" aria-haspopup="dialog" x-bind:aria-expanded="openMore" aria-controls="mobile-more-panel"
                         x-on:click="openMore = true">
                     <x-heroicon-o-squares-2x2 class="w-5 h-5" />
                     <span class="text-[11px]">More</span>

@@ -36,6 +36,7 @@ use App\Services\Pharmacy\PrescriptionQueueService;
 
 class DispensingEncounter extends Component
 {
+    use \App\Support\HasDispensingClaim;
     use Toast;
 
     public $rx_order_type = 'BASIC';
@@ -87,6 +88,7 @@ class DispensingEncounter extends Component
 
     public function saveUdddsEnrollment(): void
     {
+        if (!$this->requireDispensingClaim()) return;
         $order = DrugOrder::where('enccode', $this->decryptEnccode())->where('docointkey', $this->udddsOrderKey)->first();
         if (!$order || $this->toecode !== 'ADM' || !$this->can_add_items) return;
         $days = $this->uddds_choice === 'custom' ? $this->uddds_interval_days : $this->uddds_choice;
@@ -100,6 +102,7 @@ class DispensingEncounter extends Component
 
     public function removeUdddsEnrollment($key): void
     {
+        if (!$this->requireDispensingClaim()) return;
         $order = DrugOrder::where('enccode', $this->decryptEnccode())->where('docointkey', $key)->first();
         if (!$order || $this->toecode !== 'ADM' || !$this->can_add_items || !empty($order->uddds_source_docointkey)) return;
         $result = app(UdddsService::class)->removeFromUddds($key);
@@ -338,6 +341,7 @@ class DispensingEncounter extends Component
         $this->can_add_items = true;
         $this->is_walkin_linked_encounter = $this->shouldUseWalkInLinkedProcess($decrypted, $encounter->toecode, $encounter->billstat);
         $this->resolved_walkin_enccode = $this->is_walkin_linked_encounter ? $this->getLatestWalkInEncounter() : null;
+        $this->startDispensingClaim();
     }
 
     private function clinicalCheck(): array
@@ -566,6 +570,7 @@ class DispensingEncounter extends Component
 
     private function processDispensing(string $operation): array
     {
+        if (!$this->requireDispensingClaim($this->selected_items)) return ['status' => 'error', 'message' => $this->dispensingClaimMessage];
         $this->processingSteps = $operation === 'charge'
             ? ['Validate selected orders', 'Wait for inventory access', 'Create charge slip and charge items', 'Update linked queue', 'Commit changes and prepare charge slip']
             : ['Refresh advisories and validate request', 'Wait for inventory access', 'Check orders and available stock', 'Issue medicines and record stock movements', 'Update queue and UDDDS schedule', 'Commit changes'];
@@ -578,16 +583,21 @@ class DispensingEncounter extends Component
                 $this->processingProblem($operation === 'charge' ? 'Select only pending items to charge.' : 'Select only charged items to issue.', true);
                 return $this->processingOutcome;
             }
-            app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($operation) {
+            $inventory = app(\App\Services\Pharmacy\InventoryMutation::class);
+            $runner = $operation === 'issue' ? 'runForOrders' : 'runCharging';
+            $arguments = $operation === 'issue' ? [$this->selected_items] : [$this->selected_items, $this->hpercode];
+            $arguments[] = function () use ($operation) {
                 $operation === 'charge' ? $this->perform_charge_items() : $this->perform_issue_order();
-            }, function ($stage) {
+            };
+            $arguments[] = function ($stage) {
                 if ($stage === 'committing' && !in_array($this->processingOutcome['status'], ['success', 'warning'], true)) return;
                 $this->processingStep(match ($stage) {
                     'waiting' => 1,
                     'acquired' => 2,
                     default => count($this->processingSteps) - 1,
                 });
-            });
+            };
+            $inventory->$runner(...$arguments);
             // The transaction has returned: only now may the UI report success.
             if ($this->processingOutcome['status'] === 'success' || $this->processingOutcome['status'] === 'warning') {
                 $this->processingStep(count($this->processingSteps));
@@ -631,8 +641,9 @@ class DispensingEncounter extends Component
 
         foreach ($this->selected_items as $index => $docointkey) {
             $this->processingStep(2, 'Processing item ' . ($index + 1) . ' of ' . count($this->selected_items));
-            $cnt = DB::connection('hospital')->update(
-                "UPDATE hospital.dbo.hrxo SET pcchrgcod = '" . $pcchrgcod . "', estatus = 'P' WHERE docointkey = '" . $docointkey . "' AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)"
+            $cnt += DB::connection('hospital')->update(
+                "UPDATE hospital.dbo.hrxo SET pcchrgcod = ?, estatus = 'P' WHERE docointkey = ? AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)",
+                [$pcchrgcod, trim((string) $docointkey, "'\"")]
             );
         }
 
@@ -696,7 +707,7 @@ class DispensingEncounter extends Component
     private function perform_issue_order()
     {
         $keys = array_map(function ($key) { return trim((string) $key, "'\""); }, $this->selected_items);
-        $orders = DrugOrder::whereIn('docointkey', $keys)->orderBy('docointkey')->lockForUpdate()->get();
+        $orders = DrugOrder::whereIn('docointkey', $keys)->orderBy('docointkey')->get();
         if ($orders->isEmpty() || $orders->count() !== count($keys) || $orders->contains(function ($order) { return (float) $order->qtyissued > 0 || $order->estatus === 'S'; })) {
             throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Some selected orders are already issued or changed. Refresh the list.']);
         }
@@ -713,10 +724,10 @@ class DispensingEncounter extends Component
             return;
         }
 
-        $selected_items = array_map(fn($item) => "'$item'", $this->selected_items);
-        $selected_items_string = implode(',', $selected_items);
-
-        $rxos = collect(DB::connection('hospital')->select("SELECT * FROM hrxo WHERE docointkey IN (" . $selected_items_string . ") AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)"))->all();
+        $rxos = $orders->filter(function ($order) {
+            return $order->estatus === 'P' || $order->orderfrom === 'DRUMK' || (float) $order->pchrgup === 0.0;
+        })->all();
+        if (count($rxos) !== count($keys)) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Some selected orders are not ready to issue. Refresh the orders.']);
 
         $this->type = $this->resolveTransactionType();
 
@@ -756,11 +767,10 @@ class DispensingEncounter extends Component
                                 $stock_bal = $stock->stock_bal - $total_deduct;
                                 $total_deduct = 0;
                             }
-                            $cnt = DB::connection('hospital')->update(
-                                "UPDATE hospital.dbo.pharm_drug_stocks SET stock_bal = '" . $stock_bal . "' WHERE id = '" . $stock->id . "'"
-                            );
+                            $cnt = app(\App\Services\Pharmacy\InventoryMutation::class)->deductStock($stock->id, $trans_qty);
                         } else {
                             $total_deduct = 0;
+                            $cnt = 1;
                         }
 
                         $drug_concat = implode("", explode('_', $stock->drug_concat));
@@ -794,13 +804,17 @@ class DispensingEncounter extends Component
                     }
                 }
 
+                if ($total_deduct > 0) {
+                    throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Insufficient stock. Nothing was issued; refresh the orders.']);
+                }
                 if ($cnt == 1) {
                     $postedAt = now();
                     $cnt = DB::connection('hospital')->update(
                         "UPDATE hospital.dbo.hrxo SET estatus = 'S', qtyissued = ?, tx_type = ?, dodtepost = ?, dotmepost = ?, deptcode = ?
-                         WHERE docointkey = ? AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
+                         WHERE docointkey = ? AND (qtyissued IS NULL OR qtyissued = 0) AND estatus <> 'S' AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
                         [$rxo->pchrgqty, $tag, $postedAt, $postedAt, (string) $this->deptcode, $rxo->docointkey],
                     );
+                    if ($cnt !== 1) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'The order changed. Nothing was issued; refresh the orders.']);
                     $this->logHrxoIssue(
                         $rxo->docointkey,
                         $rxo->enccode,
@@ -819,8 +833,7 @@ class DispensingEncounter extends Component
                     );
                 }
             } else {
-                $insuf = Drug::select('drug_concat')->where('dmdcomb', $rxo->dmdcomb)->where('dmdctr', $rxo->dmdctr)->first();
-                return $this->processingProblem('Insufficient Stock Balance. ' . $insuf->drug_concat);
+                throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Insufficient stock. Nothing was issued; refresh the orders.']);
             }
         }
 
@@ -845,6 +858,7 @@ class DispensingEncounter extends Component
 
     public function add_item()
     {
+        if (!$this->requireDispensingClaim()) return;
         return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () {
             return $this->perform_add_item();
         });
@@ -898,7 +912,7 @@ class DispensingEncounter extends Component
             }
 
             $this->showAddItemModal = false;
-            $this->resetExcept(
+            $this->resetDispensingFormExcept(
                 'code',
                 'enccode',
                 'encdate',
@@ -945,6 +959,7 @@ class DispensingEncounter extends Component
 
     public function add_prescribed_item()
     {
+        if (!$this->requireDispensingPrescription($this->rx_id)) return;
         $this->validate([
             'order_qty' => ['required', 'numeric', 'min:1'],
             'rx_charge_code' => ['required'],
@@ -1010,7 +1025,7 @@ class DispensingEncounter extends Component
                 ->update(['stat' => 'I']);
 
             $this->showPrescribedItemModal = false;
-            $this->resetExcept(
+            $this->resetDispensingFormExcept(
                 'code',
                 'enccode',
                 'encdate',
@@ -1053,6 +1068,7 @@ class DispensingEncounter extends Component
 
     public function delete_item()
     {
+        if (!$this->requireDispensingClaim($this->selected_items)) return;
         if (!$this->selectionMatchesStatus('U')) {
             $this->warning('Select only pending items to delete.');
             return;
@@ -1073,6 +1089,7 @@ class DispensingEncounter extends Component
 
     public function return_issued(DrugOrder $item)
     {
+        if (!$this->requireDispensingClaim([$item->docointkey])) return;
         return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($item) {
             return $this->perform_return_issued($item);
         });
@@ -1080,7 +1097,7 @@ class DispensingEncounter extends Component
 
     private function perform_return_issued(DrugOrder $item)
     {
-        $item = DrugOrder::where('docointkey', $item->docointkey)->lockForUpdate()->firstOrFail();
+        $item = DrugOrder::where('docointkey', $item->docointkey)->firstOrFail();
         $this->validate([
             'return_qty' => ['required', 'numeric', 'min:1', 'max:' . $item->qtyissued],
             'unit_price' => 'required',
@@ -1207,6 +1224,7 @@ class DispensingEncounter extends Component
 
     public function update_remarks()
     {
+        if (!$this->requireDispensingClaim([$this->selected_remarks])) return;
         $this->validate(['selected_remarks' => ['required'], 'new_remarks' => ['nullable', 'string', 'max:255']]);
         $rxo = DrugOrder::find($this->selected_remarks);
         $rxo->remarks = $this->new_remarks;
@@ -1217,6 +1235,7 @@ class DispensingEncounter extends Component
 
     public function update_qty()
     {
+        if (!$this->requireDispensingClaim([$this->docointkey])) return;
         return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () {
             return $this->perform_update_qty();
         });
@@ -1239,6 +1258,7 @@ class DispensingEncounter extends Component
 
     public function deactivate_rx()
     {
+        if (!$this->requireDispensingPrescription($this->rx_id)) return;
         $data = PrescriptionData::find($this->rx_id);
         $data->stat = 'I';
         $data->addtl_remarks = $this->adttl_remarks;
@@ -1249,6 +1269,7 @@ class DispensingEncounter extends Component
 
     public function reactivate_rx($rxId)
     {
+        if (!$this->requireDispensingPrescription($rxId)) return;
         $data = PrescriptionData::find($rxId);
         if ($data) {
             if (!app(PrescriptionReactivationService::class)->hasActiveEncounter((int) $data->id)) {
@@ -1516,6 +1537,7 @@ class DispensingEncounter extends Component
 
     public function navigateToEncounter($enccode)
     {
+        if ($this->hpercode) $this->finishDispensing();
         $encrypted = Crypt::encrypt(str_replace(' ', '--', $enccode));
         return $this->redirect(route('dispensing.view.enctr', ['enccode' => $encrypted]), navigate: false);
     }
@@ -1734,7 +1756,7 @@ class DispensingEncounter extends Component
 
     private function shouldUseWalkInLinkedProcess(string $enccode, string $toecode, ?string $billstat): bool
     {
-        if (!in_array($toecode, ['ADM', 'OPDAD', 'ERADM'])) {
+        if (!in_array($toecode, ['ADM', 'OPDAD', 'ERADM', 'ER'])) {
             return false;
         }
 
@@ -2214,13 +2236,14 @@ class DispensingEncounter extends Component
             "SELECT pharm_drug_stocks.*, hdmhdrprice.dmduprice
                 FROM pharm_drug_stocks
                 JOIN hdmhdrprice ON pharm_drug_stocks.dmdprdte = hdmhdrprice.dmdprdte
-            WHERE pharm_drug_stocks.dmdcomb = '" . $rxo->dmdcomb . "'
-                AND pharm_drug_stocks.dmdctr = '" . $rxo->dmdctr . "'
-                AND pharm_drug_stocks.chrgcode = '" . $rxo->orderfrom . "'
-                AND pharm_drug_stocks.loc_code = '" . $this->location_id . "'
-                AND pharm_drug_stocks.exp_date > '" . date('Y-m-d') . "'
+            WHERE pharm_drug_stocks.dmdcomb = ?
+                AND pharm_drug_stocks.dmdctr = ?
+                AND pharm_drug_stocks.chrgcode = ?
+                AND pharm_drug_stocks.loc_code = ?
+                AND pharm_drug_stocks.exp_date > ?
                 AND pharm_drug_stocks.stock_bal > 0
-            ORDER BY pharm_drug_stocks.exp_date ASC"
+            ORDER BY pharm_drug_stocks.exp_date ASC, pharm_drug_stocks.id ASC",
+            [$rxo->dmdcomb, $rxo->dmdctr, $rxo->orderfrom, $this->location_id, date('Y-m-d')]
         );
     }
 
@@ -2290,6 +2313,7 @@ class DispensingEncounter extends Component
 
     public function markReadyForClaiming(): void
     {
+        if (!$this->requireDispensingClaim()) return;
         if (!$this->queueId) {
             $this->warning('No queue linked to this dispensing encounter.');
             return;
@@ -2325,6 +2349,7 @@ class DispensingEncounter extends Component
 
     public function callForPatient(): void
     {
+        if (!$this->requireDispensingClaim()) return;
         if (!$this->queueId) {
             $this->warning('No queue linked to this dispensing session.');
             return;
@@ -2520,6 +2545,7 @@ class DispensingEncounter extends Component
 
     public function markClaimed(): void
     {
+        if (!$this->requireDispensingClaim()) return;
         if (!$this->queueId || !$this->enccode) {
             $this->warning('No queue linked to this dispensing encounter.');
             return;
@@ -2584,6 +2610,7 @@ class DispensingEncounter extends Component
 
     public function completeQueueAndReturn(): mixed
     {
+        if (!$this->requireDispensingClaim()) return null;
         if (!$this->queueId) {
             $this->warning('No queue linked to this dispensing session.');
             return null;
@@ -2615,11 +2642,12 @@ class DispensingEncounter extends Component
             }
         }
 
-        return $this->redirect(route('prescriptions.queue.controller2'), navigate: false);
+        return $this->returnToQueueController();
     }
 
     public function returnToQueueController(): mixed
     {
+        if ($this->hpercode) $this->finishDispensing();
         return $this->redirect(route('prescriptions.queue.controller2'), navigate: false);
     }
 

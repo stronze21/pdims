@@ -7,7 +7,10 @@
     processingCleanup: null,
     chargePreviewUrl: '',
     chargePreviewState: 'loading',
+    pendingChargeSlipUrl: '',
     openChargeSlipPreview(url) {
+        if (this.processingBusy) { this.pendingChargeSlipUrl = url; return; }
+        if (this.$refs.processingDialog?.open &amp;&amp; this.processingResult?.status === 'success') this.$refs.processingDialog.close();
         if (this.$refs.chargeSlipPreview.open) return;
         const preview = new URL(url, window.location.origin);
         preview.searchParams.set('preview', '1');
@@ -168,6 +171,7 @@
         if (this.processingResult?.status === 'uncertain') { this.$refs.processingDialog.showModal(); return; }
         this.processingBusy = true;
         this.processingResult = null;
+        this.pendingChargeSlipUrl = '';
         this.processingTitle = operation === 'charge' ? 'Charging selected items' : 'Issuing selected medicines';
         this.processingCount = this.selectedItems.length;
         this.processingElapsed = 0;
@@ -183,6 +187,9 @@
         } finally {
             clearInterval(this.processingTimer);
             this.processingBusy = false;
+            const pendingSlip = this.pendingChargeSlipUrl;
+            this.pendingChargeSlipUrl = '';
+            if (pendingSlip &amp;&amp; this.processingResult?.status === 'success') this.openChargeSlipPreview(pendingSlip);
         }
     },
     destroy() { clearInterval(this.processingTimer); if (this.processingCleanup) this.processingCleanup(); },
@@ -235,6 +242,9 @@
     x-on:open-dispensing-dialog="openPreparedDialog(...$event.detail)"
     x-on:preview-charge-slip="openChargeSlipPreview($event.detail.url)">
     @include('livewire.pharmacy.dispensing.processing-dialog')
+    @unless($opdTraining ?? false)
+        @includeWhen($hpercode, 'livewire.pharmacy.dispensing.ownership')
+    @endunless
     @unless($opdTraining ?? false)
         @include('livewire.pharmacy.dispensing.charge-slip-preview')
     @endunless

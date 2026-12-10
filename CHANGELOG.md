@@ -1,5 +1,51 @@
 # Changelog
 
+## 2026-12-10
+
+### Errors and fixes
+
+- Fixed adding ordinary or prescribed items resetting dispensing ownership to blocked. All broad dispensing form resets now retain patient/encounter, ownership and linked-queue context while clearing form inputs. Ownership initialization stays quiet until access checks finish.
+
+- Removed explicit order-row locks from ownership-protected dispensing issuance, returns and UDDDS processing. Stock safeguards remain. Unchanged ownership heartbeat and automatic recovery checks do not redraw the dispensing page.
+
+- Improved mobile navigation with larger touch targets, keyboard closing/focus handling, safe-area spacing and a scrollable More sheet. The mobile Dispensing shortcut now opens in the current tab rather than a separate window. Satellite mobile menus now expose their real permission-controlled links.
+
+- Dispensing now resolves same-login stale access quietly instead of immediately showing a blocking modal. Detached pages no longer count as live tabs; automatic recovery checks server-known ownership when browser IDs are stale. Unchanged heartbeats no longer redraw the dispensing page.
+
+- Dispensing now automatically recovers an older same-login claim when no owning browser tab responds, including after a tab closes. Live owner tabs remain protected; unsupported browsers and other sessions use the existing expiry fallback.
+
+- Added Recover my access for dispensing claims left by an older tab in the same login session. Recovery invalidates the old page, cannot override another user's claim, and refuses to interrupt a running request.
+
+- Fixed refreshed dispensing tabs losing their prior ownership identity. Blocked tabs now automatically recover abandoned claims after expiry without repeating a charge or issuance.
+
+- Charge-slip previews now wait for successful charging to finish and close the processing dialog before opening. Charging success counts all changed items. The satellite reserves its print window during confirmation to avoid asynchronous popup blocking.
+
+- Fixed Leave dispensing opening a nonexistent dashboard URL by using the application's named dashboard route.
+
+- Fixed the competing-tab dispensing warning disappearing on refresh. A single soft backdrop and compact dialog now render directly from the blocked state, without legacy modal styles or JavaScript opening logic.
+
+- Dispensing now claims patient access per tab, blocks competing tabs/users with a retry dialog, and offers Finish dispensing with recovery after idle expiry. Normal charging no longer takes the global inventory lock; stock safeguards remain in place. UDDDS charge/issue batches honor active patient claims.
+
+## 2026-12-09
+
+### Errors and fixes
+
+- Normal dispensing and standard UDDDS issuance now coordinate selected orders and medicines instead of excluding every other issuer. Stock deductions reject insufficient balances, and failed attempts roll back. Legacy inventory operations retain exclusive access for summary safety.
+
+## 2026-12-04
+
+### Improvements
+
+- Satellite Pharmacy Consumption Summary now supports a validated From/To date and time range, shown in printed and exported reports. Main PDIMS has no corresponding summary surface; its handoff guide documents this workflow.
+
+## 2026-12-03
+
+### Errors and fixes
+
+- ER encounters now support Take Home / MGH dispensing with billing status 02 or 03, recording medicines under Walk-In while retaining the original ER encounter link.
+
+- IO Trans Updated At now shows the actual date and time, including seconds, instead of relative elapsed time.
+
 ## 2026-11-16
 
 ### Prescriptions

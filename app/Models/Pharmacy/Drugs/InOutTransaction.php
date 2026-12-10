@@ -102,7 +102,7 @@ class InOutTransaction extends Model
             $status = '<span class="mr-2 bg-green-500 badge hover">' . $this->trans_stat . '</span>';
         }
 
-        return '<div class="flex justify-between">' . $status . " " . Carbon::parse($this->updated_at)->diffForHumans() . '</div>';
+        return '<div class="flex justify-between">' . $status . " " . Carbon::parse($this->updated_at)->format('M d, Y h:i:s A') . '</div>';
     }
 
     public function stat()

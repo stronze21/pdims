@@ -15,6 +15,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->app->singleton(\App\Services\Pharmacy\DispensingClaim::class, function () {
+            return new \App\Services\Pharmacy\DispensingClaim(config('dispensing.claim_path'), config('dispensing.claim_seconds', 120));
+        });
         $this->app->booting(function () {
             \Livewire\Livewire::componentHook(\App\Support\SubmissionNonce::class);
         });
