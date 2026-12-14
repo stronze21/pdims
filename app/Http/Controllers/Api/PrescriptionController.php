@@ -30,11 +30,11 @@ class PrescriptionController extends Controller
             FROM webapp.dbo.prescription_data pd WITH (NOLOCK)
             INNER JOIN hospital.dbo.hdmhdr dm WITH (NOLOCK)
                 ON pd.dmdcomb = dm.dmdcomb AND pd.dmdctr = dm.dmdctr
-            LEFT JOIN (
-                SELECT presc_data_id, SUM(qtyissued) as total_issued
-                FROM webapp.dbo.prescription_data_issued WITH (NOLOCK)
-                GROUP BY presc_data_id
-            ) pdi ON pd.id = pdi.presc_data_id
+            OUTER APPLY (
+                SELECT SUM(issued.qtyissued) AS total_issued
+                FROM webapp.dbo.prescription_data_issued issued WITH (NOLOCK)
+                WHERE issued.presc_data_id = pd.id
+            ) pdi
             WHERE pd.presc_id = ?
                 AND pd.stat = 'A'
             ORDER BY pd.created_at ASC

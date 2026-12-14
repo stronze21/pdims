@@ -69,3 +69,12 @@ auth.json
 !/docs/manuals/mobile-navigation.md
 
 !/tests/Standalone/DispensingSchemaAvailabilityTest.php
+
+!/tests/Standalone/PrescriptionQueueTransactionTest.php
+!/tests/Standalone/PrescriptionQueueWaitTest.php
+
+!/tests/Standalone/PendingOrderScopeTest.php
+
+!/tests/Standalone/InventoryJobScopeTest.php
+
+!/tests/Standalone/InventoryRecordLockTest.php

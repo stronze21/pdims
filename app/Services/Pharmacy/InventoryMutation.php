@@ -46,6 +46,49 @@ class InventoryMutation
         }
     }
 
+    /**
+     * Protect the row being changed, rather than every batch of its medicine.
+     * Existing rows are re-read under their primary-key update lock. A missing
+     * row needs a creation gate before rechecking firstOrNew: row IDs do not
+     * exist yet. Price/description variants share that gate only during creation
+     * so overlapping legacy lookup shapes cannot race to insert a new record.
+     */
+    public function lockedRecord($modelClass, array $identity, $create = false)
+    {
+        if (DB::connection('hospital')->transactionLevel() < 1) {
+            throw new \LogicException('Inventory records require a transaction.');
+        }
+        $record = $modelClass::on('hospital')->firstOrNew($identity);
+        if (!$record->exists) {
+            $table = strtolower(substr(strrchr('.' . $record->getTable(), '.'), 1));
+            if (!in_array($table, ['pharm_drug_stocks', 'pharm_drug_stock_logs', 'pharm_drug_stock_cards'], true)) {
+                throw new \InvalidArgumentException('Unsupported inventory record.');
+            }
+            $creationKey = [];
+            foreach (['loc_code', 'dmdcomb', 'dmdctr', 'chrgcode'] as $column) {
+                if (!array_key_exists($column, $identity)) {
+                    throw new \InvalidArgumentException('Incomplete inventory record identity.');
+                }
+                $creationKey[] = $identity[$column];
+            }
+            $this->acquireLock($this->resource('create-' . $table, $creationKey), 'Exclusive');
+            $record = $modelClass::on('hospital')->firstOrNew($identity);
+        }
+        if ($record->exists) {
+            // Do not increment a value read before a concurrent transaction
+            // finished. Resolve and lock the actual row by its own primary key.
+            $record = $record->newQuery()->whereKey($record->getKey())->lockForUpdate()->first();
+            if (!$record) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'transaction' => 'The inventory record changed. Refresh before continuing.',
+                ]);
+            }
+        } elseif ($create) {
+            $record->save();
+        }
+        return $record;
+    }
+
     private function runLockedOrders(array $keys, callable $operation, ?callable $progress)
     {
         return DB::connection('hospital')->transaction(function () use ($keys, $operation, $progress) {
@@ -118,12 +161,12 @@ class InventoryMutation
 
     public function reserveStock($orders, $locationId)
     {
-        // Summary/card keys always include the medicine, but legacy rows may have
-        // a missing location. Serialize the same medicine across locations until
-        // those records have been reconciled; different medicines remain concurrent.
-        $resources = [];
-        foreach ($orders as $order) $resources[] = $this->resource('medicine', [$order->dmdcomb, $order->dmdctr]);
-        $this->lockResources($resources);
+        if (DB::connection('hospital')->transactionLevel() < 1) {
+            throw new \LogicException('Stock checks require a transaction.');
+        }
+        // Availability is advisory. Each actual deduction acquires its stock-ID
+        // write lock through the conditional UPDATE in deductStock(). A changed
+        // balance fails that update and rolls back the complete issuance.
         $required = [];
         foreach ($orders as $order) {
             if (!empty($order->ris)) continue;
@@ -134,11 +177,11 @@ class InventoryMutation
         ksort($required);
         foreach ($required as $entry) {
             $order = $entry['order'];
-            $stocks = \App\Models\Pharmacy\Drugs\DrugStock::where('dmdcomb', $order->dmdcomb)
+            $available = \App\Models\Pharmacy\Drugs\DrugStock::where('dmdcomb', $order->dmdcomb)
                 ->where('dmdctr', $order->dmdctr)->where('chrgcode', $order->orderfrom)
                 ->where('loc_code', $locationId)->where('exp_date', '>', date('Y-m-d'))
-                ->where('stock_bal', '>', 0)->orderBy('id')->lockForUpdate()->get();
-            if ($entry['qty'] <= 0 || (float) $stocks->sum('stock_bal') < $entry['qty']) {
+                ->where('stock_bal', '>', 0)->sum('stock_bal');
+            if ($entry['qty'] <= 0 || (float) $available < $entry['qty']) {
                 throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Insufficient available stock. Refresh and select the items again.']);
             }
         }

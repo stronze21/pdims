@@ -44,6 +44,9 @@ class PendingOrders extends Component
         $this->resetPage();
     }
 
+    public function updatedCustomDateFrom() { $this->resetPage(); }
+    public function updatedCustomDateTo() { $this->resetPage(); }
+
     private function loadLocationOptions()
     {
         $this->location_options = PharmLocation::orderBy('description')
@@ -70,19 +73,15 @@ class PendingOrders extends Component
     {
         $drugDescription = DrugDescription::fromMaster('dm');
         [$dateFrom, $dateTo] = $this->getDateRange();
-        $from = $dateFrom->format('Y-m-d H:i:s');
-        $to = $dateTo->format('Y-m-d H:i:s');
 
-        $locFilter = $this->location_id !== 'all' ? "AND rxo.loc_code = ?" : "";
-        $searchFilter = $this->search ? "AND {$drugDescription} LIKE ?" : "";
-
-        $params = [$from, $to];
-        if ($this->location_id !== 'all') $params[] = $this->location_id;
-        if ($this->search) $params[] = '%' . $this->search . '%';
-
-        $records = collect(DB::connection('hospital')->select("
-            SELECT
-                rxo.docointkey,
+        $query = DB::connection('hospital')->table('hrxo as rxo')
+            ->join('hdmhdr as dm', function ($drug) {
+                $drug->on('rxo.dmdcomb', '=', 'dm.dmdcomb')->on('rxo.dmdctr', '=', 'dm.dmdctr');
+            })
+            ->join('henctr as enctr', 'rxo.enccode', '=', 'enctr.enccode')
+            ->join('hperson as pat', 'enctr.hpercode', '=', 'pat.hpercode')
+            ->leftJoin('pharm_locations as loc', 'rxo.loc_code', '=', 'loc.id')
+            ->selectRaw("rxo.docointkey,
                 rxo.enccode,
                 {$drugDescription} AS drug_concat,
                 rxo.pchrgqty as qty,
@@ -94,19 +93,13 @@ class PendingOrders extends Component
                 rxo.loc_code,
                 pat.patlast, pat.patfirst, pat.patmiddle,
                 enctr.toecode as encounter_type,
-                loc.description as location_name
-            FROM hrxo rxo
-            INNER JOIN hdmhdr dm ON rxo.dmdcomb = dm.dmdcomb AND rxo.dmdctr = dm.dmdctr
-            INNER JOIN henctr enctr ON rxo.enccode = enctr.enccode
-            INNER JOIN hperson pat ON enctr.hpercode = pat.hpercode
-            LEFT JOIN pharm_locations loc ON rxo.loc_code = loc.id
-            WHERE (rxo.dodate BETWEEN ? AND ?)
-                AND ((rxo.estatus = 'U' OR rxo.estatus = 'P')
-                    OR (rxo.estatus = 'S' AND (rxo.pcchrgcod IS NULL OR rxo.pcchrgcod = '')))
-                {$locFilter}
-                {$searchFilter}
-            ORDER BY rxo.dodate DESC
-        ", $params));
+                loc.description as location_name");
+        \App\Services\Pharmacy\PendingOrderScope::apply(
+            $query, $dateFrom, $dateTo->copy()->addDay()->startOfDay(),
+            $this->location_id === 'all' ? null : $this->location_id
+        );
+        if ($this->search) $query->whereRaw("{$drugDescription} LIKE ?", ['%' . $this->search . '%']);
+        $records = $query->orderByDesc('rxo.dodate')->orderBy('rxo.docointkey')->simplePaginate(25);
 
         return view('livewire.dashboard.pending-orders', [
             'records' => $records,

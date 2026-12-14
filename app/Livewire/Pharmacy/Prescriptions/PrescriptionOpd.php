@@ -44,27 +44,20 @@ class PrescriptionOpd extends Component
                 pt.patsuffix,
                 mss.mssikey,
                 ser.tsdesc,
-                (SELECT COUNT(qty)
-                 FROM webapp.dbo.prescription_data data WITH (NOLOCK)
-                 WHERE rx.id = data.presc_id
-                 AND data.stat = 'A'
-                 AND (data.order_type = '' OR data.order_type IS NULL)) AS basic,
-                (SELECT COUNT(qty)
-                 FROM webapp.dbo.prescription_data data WITH (NOLOCK)
-                 WHERE rx.id = data.presc_id
-                 AND data.stat = 'A'
-                 AND data.order_type = 'G24') AS g24,
-                (SELECT COUNT(qty)
-                 FROM webapp.dbo.prescription_data data WITH (NOLOCK)
-                 WHERE rx.id = data.presc_id
-                 AND data.stat = 'A'
-                 AND data.order_type = 'OR') AS 'or'
+                counts.basic, counts.g24, counts.[or]
             FROM hospital.dbo.henctr enctr WITH (NOLOCK)
                 RIGHT JOIN webapp.dbo.prescription rx WITH (NOLOCK) ON enctr.enccode = rx.enccode
                 LEFT JOIN hospital.dbo.hopdlog opd WITH (NOLOCK) ON enctr.enccode = opd.enccode
                 RIGHT JOIN hospital.dbo.hperson pt WITH (NOLOCK) ON enctr.hpercode = pt.hpercode
                 LEFT JOIN hospital.dbo.hpatmss mss WITH (NOLOCK) ON enctr.enccode = mss.enccode
                 LEFT JOIN hospital.dbo.htypser ser WITH (NOLOCK) ON opd.tscode = ser.tscode
+            OUTER APPLY (
+                SELECT COUNT(CASE WHEN data.order_type = '' OR data.order_type IS NULL THEN data.qty END) AS basic,
+                       COUNT(CASE WHEN data.order_type = 'G24' THEN data.qty END) AS g24,
+                       COUNT(CASE WHEN data.order_type = 'OR' THEN data.qty END) AS [or]
+                FROM webapp.dbo.prescription_data data WITH (NOLOCK)
+                WHERE data.presc_id = rx.id AND data.stat = 'A'
+            ) counts
             WHERE opdtime BETWEEN ? AND ?
                 AND toecode = 'OPD'
                 AND rx.stat = 'A'

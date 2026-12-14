@@ -15,3 +15,9 @@ Deploy both applications together so neither application enforces the previous e
 The standalone regression test uses PHP doubles without booting Laravel or connecting to a database. It covers shared patient access, overlapping batch callbacks, compatibility with old Finish actions and released sessions, and rejection of mismatched patient/order/prescription context.
 
 A human operator must verify two authorized users dispensing for the same patient in staging, including simultaneous updates to the same order or stock. Confirm order status, balances, movements and charge slips, and verify insufficient-stock rejection and rollback. Live database behavior and browser workflows have not been verified by the agent.
+
+## Pending orders and inventory coordination
+
+Pending orders load 25 rows at a time. Use the page links to browse results. In the pharmacy copy, Search checks patient names and hospital numbers across matching pages; Export page exports the displayed page. The current pharmacy location applies to every order status. PDIMS retains its explicit location selector.
+
+Orders remain protected against duplicate issuance and simultaneous edits. Stock deductions update the specific stock ID with a sufficient-balance check. Existing stock summaries and stock cards are re-read under locks on their own row IDs; different batches of the same medicine can proceed independently when they do not share those records. When an inventory record does not exist yet, a creation gate for its table, pharmacy location, medicine and charge code prevents competing inserts. This gate is used only for creation; it does not serialize every issuance of that medicine. Legacy bulk inventory operations retain their compatibility gate. Transaction rollback and duplicate-job protection remain enforced. The midnight stock-card worker is unchanged.

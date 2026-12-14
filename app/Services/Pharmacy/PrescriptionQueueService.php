@@ -47,12 +47,21 @@ class PrescriptionQueueService
      */
     public function createQueue(array $data)
     {
-        DB::connection('webapp')->beginTransaction();
+        $transactionStarted = false;
         try {
+            // Resolve advisory data before taking the queue-number lock.
             // Validate required fields
             $validated = $this->validateQueueData($data);
 
+            $estimatedWait = PrescriptionQueue::estimateWaitTime(
+                $validated['location_code'],
+                $validated['priority'] ?? 'normal'
+            );
+            $clinicCode = trim((string) OpdLog::where('enccode', $validated['enccode'])->value('tscode'));
+
             $db = DB::connection('webapp');
+            $db->beginTransaction();
+            $transactionStarted = true;
             if ($db->getDriverName() === 'sqlsrv') {
                 $resource = 'pdims-queue:' . hash('sha256', $validated['location_code'] . ':' . ($validated['queue_prefix'] ?? 'RX') . ':' . now()->toDateString());
                 $lock = $db->selectOne("DECLARE @result int; EXEC @result = sp_getapplock @Resource = ?, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000; SELECT @result AS result;", [$resource]);
@@ -73,14 +82,7 @@ class PrescriptionQueueService
                 $validated['priority'] ?? 'normal'
             );
 
-            // Estimate wait time
-            $estimatedWait = PrescriptionQueue::estimateWaitTime(
-                $validated['location_code'],
-                $validated['priority'] ?? 'normal'
-            );
-
-            // Create queue
-            $clinicCode = trim((string) OpdLog::where('enccode', $validated['enccode'])->value('tscode'));
+            // Only numbering, duplicate protection and inserts hold the queue lock.
             $queue = PrescriptionQueue::create([
                 'prescription_id' => $validated['prescription_id'],
                 'enccode' => $validated['enccode'],
@@ -115,7 +117,7 @@ class PrescriptionQueueService
                 'message' => 'Queue created successfully',
             ];
         } catch (\Exception $e) {
-            DB::connection('webapp')->rollBack();
+            if ($transactionStarted) DB::connection('webapp')->rollBack();
             Log::error($e);
             return [
                 'success' => false,

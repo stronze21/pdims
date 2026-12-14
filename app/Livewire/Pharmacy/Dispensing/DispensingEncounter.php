@@ -882,7 +882,7 @@ class DispensingEncounter extends Component
     public function add_item()
     {
         if (!$this->requireDispensingClaim()) return;
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () {
+        return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([], function () {
             return $this->perform_add_item();
         });
     }
@@ -1113,7 +1113,7 @@ class DispensingEncounter extends Component
     public function return_issued(DrugOrder $item)
     {
         if (!$this->requireDispensingClaim([$item->docointkey])) return;
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($item) {
+        return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$item->docointkey], function () use ($item) {
             return $this->perform_return_issued($item);
         });
     }
@@ -1187,7 +1187,7 @@ class DispensingEncounter extends Component
                 $stock_issued->qty = 0;
             }
 
-            $stock = DrugStock::firstOrCreate([
+            $stock = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStock::class, [
                 'dmdcomb' => $item->dmdcomb,
                 'dmdctr' => $item->dmdctr,
                 'loc_code' => $this->location_id,
@@ -1204,12 +1204,12 @@ class DispensingEncounter extends Component
                 'dmdrxot' => $stock_issued->stock->dmdrxot,
                 'gencode' => $stock_issued->stock->gencode,
                 'dmdprdte' => $stock_issued->stock->dmdprdte,
-            ]);
+            ], true);
             $stock->stock_bal = $stock->stock_bal + $this->return_qty;
 
             $date = Carbon::parse(now())->format('Y-m-d');
 
-            $log = DrugStockLog::firstOrNew([
+            $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
                 'loc_code' => $this->location_id,
                 'dmdcomb' => $stock_issued->stock->dmdcomb,
                 'dmdctr' => $stock_issued->stock->dmdctr,
@@ -1221,7 +1221,7 @@ class DispensingEncounter extends Component
             $log->return_qty += $returned_qty;
 
             $drug_concat = implode("", explode('_', $stock_issued->stock->drug_concat));
-            $card = DrugStockCard::firstOrNew([
+            $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
                 'chrgcode' => $log->chrgcode,
                 'loc_code' => $log->loc_code,
                 'dmdcomb' => $log->dmdcomb,
@@ -1259,7 +1259,7 @@ class DispensingEncounter extends Component
     public function update_qty()
     {
         if (!$this->requireDispensingClaim([$this->docointkey])) return;
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () {
+        return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$this->docointkey], function () {
             return $this->perform_update_qty();
         });
     }
@@ -2796,7 +2796,7 @@ class DispensingEncounter extends Component
 
         $date = Carbon::parse($date)->startOfMonth()->format('Y-m-d');
 
-        $log = DrugStockLog::firstOrNew([
+        $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
             'loc_code' => $loc_code,
             'dmdcomb' => $dmdcomb,
             'dmdctr' => $dmdctr,
@@ -2820,7 +2820,7 @@ class DispensingEncounter extends Component
         $log->doh_free += $issued_drug->doh_free;
         $log->save();
 
-        $card = DrugStockCard::firstOrNew([
+        $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
             'chrgcode' => $chrgcode,
             'loc_code' => $loc_code,
             'dmdcomb' => $dmdcomb,

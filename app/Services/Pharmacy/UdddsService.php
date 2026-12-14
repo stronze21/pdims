@@ -394,8 +394,8 @@ class UdddsService
                 AND hrxo.estatus = 'S'
                 AND hrxo.uddds_start_date IS NOT NULL
                 AND hrxo.uddds_end_date IS NOT NULL
-                AND CAST(hrxo.uddds_start_date AS DATE) <= ?
-                AND CAST(hrxo.uddds_end_date AS DATE) >= ?
+                AND hrxo.uddds_start_date < DATEADD(DAY, 1, CAST(? AS DATE))
+                AND hrxo.uddds_end_date >= CAST(? AS DATE)
                 AND (enctr.toecode = 'ADM' OR enctr.toecode = 'OPDAD' OR enctr.toecode = 'ERADM')
         ", [$today, $today]);
 
@@ -420,8 +420,9 @@ class UdddsService
                 SELECT TOP 1 docointkey
                 FROM hospital.dbo.hrxo
                 WHERE uddds_source_docointkey = ?
-                    AND CAST(dodate AS DATE) = ?
-            ", [$enrollment->docointkey, $today]);
+                    AND dodate >= CAST(? AS DATE)
+                    AND dodate < DATEADD(DAY, 1, CAST(? AS DATE))
+            ", [$enrollment->docointkey, $today, $today]);
 
             if ($existing) {
                 $skipped++;
@@ -1268,7 +1269,7 @@ class UdddsService
             'dmdprdte' => $stock->dmdprdte,
         ]);
 
-        $log = DrugStockLog::firstOrNew([
+        $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
             'loc_code' => $locationId,
             'dmdcomb' => $rxo->dmdcomb,
             'dmdctr' => $rxo->dmdctr,
@@ -1292,7 +1293,7 @@ class UdddsService
         $log->doh_free += $issuedDrug->doh_free;
         $log->save();
 
-        $card = DrugStockCard::firstOrNew([
+        $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
             'chrgcode' => $rxo->orderfrom,
             'loc_code' => $locationId,
             'dmdcomb' => $rxo->dmdcomb,

@@ -17,11 +17,13 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule
             ->command('prescription:reactivate-unfinished')
             ->dailyAt('07:00')
-            ->timezone('Asia/Manila');
+            ->timezone('Asia/Manila')
+            ->withoutOverlapping();
         $schedule
             ->command('uddds:generate-daily')
-            ->dailyAt('07:00')
-            ->timezone('Asia/Manila');
+            ->dailyAt('07:05')
+            ->timezone('Asia/Manila')
+            ->withoutOverlapping();
     })
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->web(append: [\App\Http\Middleware\ApplyRolePreview::class]);

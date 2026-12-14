@@ -177,12 +177,11 @@ class PrescriptionReactivationService
                     AND pat_room.patrmstat = 'A'
                 ORDER BY pat_room.hprdate DESC
             ) current_ward
-            LEFT JOIN (
-                SELECT presc_data_id, SUM(qtyissued) AS total_issued
-                FROM webapp.dbo.prescription_data_issued WITH (NOLOCK)
-                GROUP BY presc_data_id
+            OUTER APPLY (
+                SELECT SUM(issued.qtyissued) AS total_issued
+                FROM webapp.dbo.prescription_data_issued issued WITH (NOLOCK)
+                WHERE issued.presc_data_id = pd.id
             ) pdi
-                ON pdi.presc_data_id = pd.id
             WHERE pd.stat = 'I'
                 AND (pd.archive IS NULL OR pd.archive = 0)
                 AND enctr.toecode IN ('ADM', 'OPDAD', 'ERADM')
@@ -378,12 +377,11 @@ class PrescriptionReactivationService
             INNER JOIN hospital.dbo.hdmhdr dm WITH (NOLOCK)
                 ON pd.dmdcomb = dm.dmdcomb
                 AND pd.dmdctr = dm.dmdctr
-            LEFT JOIN (
-                SELECT presc_data_id, SUM(qtyissued) AS total_issued
-                FROM webapp.dbo.prescription_data_issued WITH (NOLOCK)
-                GROUP BY presc_data_id
+            OUTER APPLY (
+                SELECT SUM(issued.qtyissued) AS total_issued
+                FROM webapp.dbo.prescription_data_issued issued WITH (NOLOCK)
+                WHERE issued.presc_data_id = pd.id
             ) pdi
-                ON pdi.presc_data_id = pd.id
             WHERE pd.id IN ({$placeholders})
                 AND enctr.toecode IN ('ADM', 'OPDAD', 'ERADM')
         ";

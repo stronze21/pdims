@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-14
+
+### Errors and fixes
+
+- Pending orders now load in pages with location filters applied to every status; patient search in the pharmacy copy searches all matching pages.
+- Removed medicine-wide issuance blocking: stock deductions use their stock IDs, and summaries/cards are protected by their own row IDs with coordinated creation of missing records. Order, rollback and duplicate-job safeguards remain.
+- Combined prescription-item counts into one lookup.
+
+- Fixed a prescription refill submission query that contained an invalid trailing comma.
+- Reduced refill queue lock duration and repeated prescription-history work while preserving queue numbering and dispensing stock safeguards.
+- Added an optional supporting prescription-issuance index migration; existing suitable indexes are preserved.
+- Reduced stock-check data transfer and improved daily order date filtering. Morning prescription reordering and daily order generation now run five minutes apart with overlap protection.
+
 ## 2026-12-10
 
 ### Errors and fixes

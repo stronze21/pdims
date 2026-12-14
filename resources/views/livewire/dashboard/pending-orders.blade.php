@@ -50,7 +50,7 @@
                     <x-mary-icon name="o-document-text" class="w-5 h-5 text-info" />
                 </div>
                 <div>
-                    <p class="text-sm opacity-60">Total Records</p>
+                    <p class="text-sm opacity-60">Records on this page</p>
                     <p class="text-xl font-bold text-info">{{ number_format(count($records)) }}</p>
                 </div>
             </div>
@@ -85,7 +85,7 @@
                         <tbody>
                             @foreach ($records as $index => $record)
                                 <tr class="hover">
-                                    <td class="opacity-50">{{ $index + 1 }}</td>
+                                    <td class="opacity-50">{{ $records->firstItem() + $index }}</td>
                                     <td class="font-medium">
                                         {{ $record->patlast }}, {{ $record->patfirst }}
                                         {{ $record->patmiddle ? $record->patmiddle[0] . '.' : '' }}
@@ -129,4 +129,5 @@
             @endif
         </div>
     </div>
+    <div class="mt-4">{{ $records->links() }}</div>
 </div>

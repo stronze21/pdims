@@ -289,31 +289,23 @@ class PrescriptionQueue extends Model
 
     public static function estimateWaitTime($locationCode, $priority = 'normal')
     {
-        $waitingCount = self::forLocation($locationCode)
-            ->waiting()
-            ->whereDate('queued_at', today())
-            ->count();
-
-        $preparingCount = self::forLocation($locationCode)
-            ->preparing()
-            ->whereDate('queued_at', today())
-            ->count();
-
-        $chargingCount = self::forLocation($locationCode)
-            ->charging()
-            ->whereDate('queued_at', today())
+        $day = today();
+        $queueAhead = self::forLocation($locationCode)
+            ->whereIn('queue_status', ['waiting', 'preparing', 'charging'])
+            ->where('queued_at', '>=', $day)
+            ->where('queued_at', '<', $day->copy()->addDay())
             ->count();
 
         $avgProcessingTime = self::forLocation($locationCode)
             ->where('queue_status', 'dispensed')
-            ->whereDate('queued_at', today())
+            ->where('queued_at', '>=', $day)
+            ->where('queued_at', '<', $day->copy()->addDay())
             ->whereNotNull('dispensed_at')
-            ->get()
+            ->get(['queued_at', 'dispensed_at'])
             ->avg(function ($queue) {
                 return $queue->getTotalTimeMinutes();
             }) ?? 15;
 
-        $queueAhead = $waitingCount + $preparingCount + $chargingCount;
         $estimatedWait = ceil($queueAhead * $avgProcessingTime);
 
         if ($priority === 'stat') {

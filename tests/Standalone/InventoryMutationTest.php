@@ -78,7 +78,7 @@ namespace {
         \Illuminate\Support\Facades\DB::$current = $db;
         try { return $operation(); } finally { \Illuminate\Support\Facades\DB::$current = $previous; }
     }
-    // RIS fixtures exercise medicine locks without invoking an Eloquent model.
+    // RIS fixtures skip stock deductions and must not acquire a medicine-wide lock.
     function inventoryMedicine($code) { return [(object) ['dmdcomb' => $code, 'dmdctr' => 1, 'ris' => true]]; }
 
     $server = new InventoryServerDouble;
@@ -101,11 +101,10 @@ namespace {
                     $inventory->runForOrders(['ORDER-A'], function () use (&$executed) { $executed = true; });
                 }, $validation);
                 checkInventory(!$executed, 'Overlapping order entered its callback');
-                expectInventoryFailure(function () use ($inventory) {
-                    $inventory->runForOrders(['order-c'], function () use ($inventory) {
-                        $inventory->reserveStock(inventoryMedicine('MEDICINE-A'), 99);
-                    });
-                }, $validation);
+                checkInventory($inventory->runForOrders(['order-c'], function () use ($inventory) {
+                    $inventory->reserveStock(inventoryMedicine('MEDICINE-A'), 99);
+                    return 'same-medicine-independent';
+                }) === 'same-medicine-independent', 'The medicine code must not serialize independent orders');
                 expectInventoryFailure(function () use ($inventory) { $inventory->run(function () {}); }, $validation);
             });
         });
@@ -167,10 +166,8 @@ namespace {
         });
     });
     $orderResources = array_column(array_slice($ordered->requests, 1, 2), 0);
-    $medicineResources = array_column(array_slice($ordered->requests, 3), 0);
     $sortedOrders = $orderResources; sort($sortedOrders, SORT_STRING);
-    $sortedMedicines = $medicineResources; sort($sortedMedicines, SORT_STRING);
-    checkInventory(count($ordered->requests) === 5 && $orderResources === $sortedOrders && $medicineResources === $sortedMedicines,
-        'Multi-order/medicine locks must be unique and consistently ordered');
-    echo "PASS: independent issuers, overlapping orders/medicines, legacy exclusion, lock release, safe retry, rollback and conditional deductions (PHP doubles only).\n";
+    checkInventory(count($ordered->requests) === 3 && $orderResources === $sortedOrders,
+        'Only unique ordered order locks and the compatibility gate should be acquired');
+    echo "PASS: independent issuers including the same medicine, overlapping orders, legacy exclusion, lock release, safe retry, rollback and conditional deductions (PHP doubles only).\n";
 }

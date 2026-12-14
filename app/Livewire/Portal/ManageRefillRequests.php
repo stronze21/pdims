@@ -98,11 +98,11 @@ class ManageRefillRequests extends Component
                     ON pd.dmdcomb = dm.dmdcomb AND pd.dmdctr = dm.dmdctr
                 LEFT JOIN hospital.dbo.hpersonal emp WITH (NOLOCK)
                     ON rx.empid = emp.employeeid
-                LEFT JOIN (
-                    SELECT presc_data_id, SUM(qtyissued) as total_issued
-                    FROM webapp.dbo.prescription_data_issued WITH (NOLOCK)
-                    GROUP BY presc_data_id
-                ) pdi ON pd.id = pdi.presc_data_id
+                OUTER APPLY (
+                SELECT SUM(issued.qtyissued) AS total_issued
+                FROM webapp.dbo.prescription_data_issued issued WITH (NOLOCK)
+                WHERE issued.presc_data_id = pd.id
+            ) pdi
                 WHERE pd.id = ?
             ", [$this->viewRefill->prescription_data_id]);
 
@@ -407,11 +407,11 @@ class ManageRefillRequests extends Component
             INNER JOIN hospital.dbo.hdmhdr dm WITH (NOLOCK)
                 ON pd.dmdcomb = dm.dmdcomb
                 AND pd.dmdctr = dm.dmdctr
-            LEFT JOIN (
-                SELECT presc_data_id, SUM(qtyissued) AS total_issued
-                FROM webapp.dbo.prescription_data_issued WITH (NOLOCK)
-                GROUP BY presc_data_id
-            ) pdi ON pdi.presc_data_id = pd.id
+            OUTER APPLY (
+                SELECT SUM(issued.qtyissued) AS total_issued
+                FROM webapp.dbo.prescription_data_issued issued WITH (NOLOCK)
+                WHERE issued.presc_data_id = pd.id
+            ) pdi
             WHERE enctr.hpercode = ?
                 AND (pd.archive IS NULL OR pd.archive = 0)
             ORDER BY rx.created_at DESC, pd.created_at DESC
