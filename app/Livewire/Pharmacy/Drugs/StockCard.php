@@ -65,7 +65,10 @@ class StockCard extends Component
                                     AND t2.dmdctr = pharm_drug_stock_cards.dmdctr
                                     AND t2.drug_concat = pharm_drug_stock_cards.drug_concat
                                     AND t2.chrgcode = pharm_drug_stock_cards.chrgcode
-                                    AND CONVERT(DATE, t2.created_at) = CONVERT(DATE, pharm_drug_stock_cards.created_at)) t3
+                                    AND t2.created_at >= CONVERT(DATE, pharm_drug_stock_cards.created_at)
+                                    AND (t2.created_at < DATEADD(day, 1,
+                                    NULLIF(CONVERT(DATE, pharm_drug_stock_cards.created_at), CONVERT(DATE, '99991231', 112)))
+                                    OR CONVERT(DATE, pharm_drug_stock_cards.created_at) = CONVERT(DATE, '99991231', 112))) t3
                             FOR XML PATH('')), 1, 2, '') AS io_trans_ref_no"),
                 DB::raw("SUM(reference) as reference"),
                 DB::raw("SUM(rec) as rec"),
