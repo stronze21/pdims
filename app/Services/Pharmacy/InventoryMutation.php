@@ -106,7 +106,7 @@ class InventoryMutation
                     // the original Eloquent save, instead of inserting zeros
                     // and firing a second update for a new record.
                     foreach ($entry['deltas'] as $column => $amount) $record->$column = $amount;
-                    $record->save();
+                    if ($record->save() === false) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Inventory totals could not be saved. Nothing was changed.']);
                     continue;
                 }
             }
@@ -226,7 +226,7 @@ class InventoryMutation
     }
 
     /** Order locks prevent a second request from replaying a completed issuance. */
-    public function runForOrders(array $keys, callable $operation, ?callable $progress = null)
+    public function runForOrders(array $keys, callable $operation, ?callable $progress = null, ?callable $verify = null)
     {
         // Retry only a deadlock while acquiring locks, before application work starts.
         // Never replay callbacks: they may change component state or register effects.
@@ -236,7 +236,7 @@ class InventoryMutation
                 return $this->runLockedOrders($keys, function () use ($operation, &$started) {
                     $started = true;
                     return $operation();
-                }, $progress);
+                }, $progress, $verify);
             } catch (\Throwable $error) {
                 $deadlock = (int) $error->getCode() === 1205
                     || ($error instanceof \Illuminate\Database\QueryException && (int) ($error->errorInfo[1] ?? 0) === 1205);
@@ -289,9 +289,9 @@ class InventoryMutation
         return $record;
     }
 
-    private function runLockedOrders(array $keys, callable $operation, ?callable $progress)
+    private function runLockedOrders(array $keys, callable $operation, ?callable $progress, ?callable $verify)
     {
-        return DB::connection('hospital')->transaction(function () use ($keys, $operation, $progress) {
+        return DB::connection('hospital')->transaction(function () use ($keys, $operation, $progress, $verify) {
             if ($progress) $progress('waiting');
             // Shared with other issuers, exclusive against unconverted legacy writers.
             // Keep the original resource name for compatibility during deployment.
@@ -303,6 +303,8 @@ class InventoryMutation
             $this->lockResources($resources);
             if ($progress) $progress('acquired');
             $result = $this->withWritePlan($operation);
+            // Verify persisted patient state after all inventory deltas, before commit.
+            if ($verify) $verify($result);
             if ($progress) $progress('committing');
             return $result;
         });

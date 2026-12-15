@@ -1113,21 +1113,27 @@ class DispensingEncounter extends Component
     public function return_issued(DrugOrder $item)
     {
         if (!$this->requireDispensingClaim([$item->docointkey])) return;
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$item->docointkey], function () use ($item) {
+        $persistence = app(\App\Services\Pharmacy\ReturnPersistence::class);
+        $receipt = app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$item->docointkey], function () use ($item) {
             return $this->perform_return_issued($item);
-        });
+        }, null, [$persistence, 'verify']);
+        if ($receipt !== null) {
+            $this->showReturnModal = false;
+            $this->success('Item returned.');
+        }
+        return $receipt;
     }
 
     private function perform_return_issued(DrugOrder $item)
     {
-        $item = DrugOrder::where('docointkey', $item->docointkey)->firstOrFail();
+        $item = DrugOrder::on('hospital')->where('docointkey', $item->docointkey)->lockForUpdate()->firstOrFail();
         $this->validate([
             'return_qty' => ['required', 'numeric', 'min:1', 'max:' . $item->qtyissued],
             'unit_price' => 'required',
             'docointkey' => 'required',
         ]);
 
-        $isReturned = DrugOrderReturn::where('docointkey', $item->docointkey)->count();
+        $isReturned = DrugOrderReturn::on('hospital')->where('docointkey', $item->docointkey)->count();
 
         if ($isReturned) {
             $this->error('Item already returned.');
@@ -1162,15 +1168,10 @@ class DispensingEncounter extends Component
             'pchrgup' => $item->pchrgup,
             'loc_code' => $this->location_id,
         ], \App\Services\Pharmacy\UdddsTransactionMetadata::forReturn($item));
-        $returnColumns = implode(', ', array_keys($returnFields));
-        $returnPlaceholders = implode(', ', array_fill(0, count($returnFields), '?'));
-        $issued_items = DrugStockIssue::where('docointkey', $item->docointkey)->with('stock')->latest()->get();
+        $issued_items = DrugStockIssue::on('hospital')->where('docointkey', $item->docointkey)->with('stock')->latest()->get();
         $returns = app(\App\Services\Pharmacy\InventoryMutation::class)->planReturns($issued_items, $this->return_qty, $item, $this->location_id);
-        DB::connection('hospital')->insert("INSERT INTO hospital.dbo.hrxoreturn ({$returnColumns}) VALUES ({$returnPlaceholders})", array_values($returnFields));
-
-        $item->pcchrgamt = $item->pchrgup * ($item->qtyissued - $this->return_qty);
-        $item->qtyissued -= $this->return_qty;
-        $item->save();
+        $persistence = app(\App\Services\Pharmacy\ReturnPersistence::class);
+        $receipt = $persistence->record($item, $returnFields);
 
         foreach ($returns as $return) {
             $stock_issued = $return['issue'];
@@ -1205,12 +1206,11 @@ class DispensingEncounter extends Component
             app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockCard::class, $cardIdentity, [
                 'rec' => $returned_qty, 'bal' => $returned_qty,
             ]);
-            $stock->save();
-            $stock_issued->save();
+            $persistence->saveInventory($stock);
+            $persistence->saveInventory($stock_issued);
         }
 
-        $this->showReturnModal = false;
-        $this->success('Item returned.');
+        return $receipt;
     }
 
     public function update_remarks()
@@ -1340,9 +1340,9 @@ class DispensingEncounter extends Component
         $this->stocksDisplayCount = 50;
     }
 
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Encounter / Prescription Selector
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public function openEncounterSelector()
     {
@@ -1562,9 +1562,9 @@ class DispensingEncounter extends Component
         }
     }
 
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Rx/Orders Browsing (Area-Based)
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public function switchSelectorMode($mode)
     {
@@ -1707,9 +1707,9 @@ class DispensingEncounter extends Component
         return $this->redirect(route('dispensing.view.enctr', ['enccode' => $encrypted]), navigate: false);
     }
 
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Helper Methods (Extracted & Reusable)
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     private function loadAvailableCharges(string $dmdcomb, string $dmdctr): void
     {
@@ -2255,9 +2255,9 @@ class DispensingEncounter extends Component
         }
     }
 
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Queue Integration Methods
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     private function loadQueueContext($queueId): void
     {
@@ -2630,9 +2630,9 @@ class DispensingEncounter extends Component
         return $this->redirect(route('prescriptions.queue.controller2'), navigate: false);
     }
 
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Print Prescriptions
-    // ──────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public function openPrintPrescriptionsModal(): void
     {
