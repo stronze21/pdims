@@ -145,7 +145,7 @@
                 this.issueLoading = false;
                 this.issueLoadError = true;
             });
-            const ours = (data.components || []).some(item => JSON.parse(item.snapshot).memo.id === this.$wire.$id &amp;&amp; (item.calls || []).some(call => ['charge_items', 'issue_order'].includes(call.method)));
+            const ours = (data.components || []).some(item => JSON.parse(item.snapshot).memo.id === this.$wire.$id &amp;&amp; (item.calls || []).some(call => ['charge_items', 'issue_order', 'return_issued'].includes(call.method)));
             if (!ours) return;
             fail(({preventDefault}) => { preventDefault(); this.processingFailed(); });
             respond(packet => {
@@ -166,21 +166,27 @@
         this.processingBusy = false;
         this.processingResult = { status: 'uncertain', message: 'The result could not be confirmed. Refresh the orders before trying again.' };
     },
-    async startDispensing(operation) {
+    async startDispensing(operation, orderKey = null) {
         if (this.processingBusy) return;
         if (this.processingResult?.status === 'uncertain') { this.$refs.processingDialog.showModal(); return; }
         this.processingBusy = true;
         this.processingResult = null;
         this.pendingChargeSlipUrl = '';
-        this.processingTitle = operation === 'charge' ? 'Charging selected items' : 'Issuing selected medicines';
-        this.processingCount = this.selectedItems.length;
+        this.processingTitle = operation === 'return' ? 'Returning medicine' : (operation === 'charge' ? 'Charging selected items' : 'Issuing selected medicines');
+        this.processingCount = operation === 'return' ? 1 : this.selectedItems.length;
+        if (operation === 'return') {
+            document.getElementById('dispensing-showReturnModal')?.close();
+            this.$wire.$set('showReturnModal', false, false);
+        }
         this.processingElapsed = 0;
         this.$refs.processingSteps.textContent = 'Sending request…';
         this.$refs.processingDialog.showModal();
         const started = Date.now();
         this.processingTimer = setInterval(() => this.processingElapsed = Math.floor((Date.now() - started) / 1000), 1000);
         try {
-            const result = await this.$wire.call(operation === 'charge' ? 'charge_items' : 'issue_order');
+            const result = operation === 'return'
+                ? await this.$wire.call('return_issued', orderKey)
+                : await this.$wire.call(operation === 'charge' ? 'charge_items' : 'issue_order');
             this.processingResult = result &amp;&amp; result.status ? result : { status: 'uncertain', message: 'The result could not be confirmed. Refresh the orders before trying again.' };
         } catch (error) {
             this.processingResult = { status: 'uncertain', message: 'The result could not be confirmed. Refresh the orders before trying again.' };
@@ -1356,7 +1362,7 @@
             <x-slot:actions>
                 <x-mary-button id="cancel-return-modal" label="Cancel" wire:click="closeReturnModal" />
                 <x-mary-button label="Return Item" icon="o-arrow-uturn-left" class="btn-error"
-                    wire:click="return_issued('{{ $docointkey }}')" spinner />
+                    x-on:click="startDispensing('return', @js($docointkey))" x-bind:disabled="processingBusy" />
             </x-slot:actions>
         </x-dispensing-dialog>
 

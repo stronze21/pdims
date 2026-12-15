@@ -1112,16 +1112,33 @@ class DispensingEncounter extends Component
 
     public function return_issued(DrugOrder $item)
     {
-        if (!$this->requireDispensingClaim([$item->docointkey])) return;
-        $persistence = app(\App\Services\Pharmacy\ReturnPersistence::class);
-        $receipt = app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$item->docointkey], function () use ($item) {
-            return $this->perform_return_issued($item);
-        }, null, [$persistence, 'verify']);
-        if ($receipt !== null) {
+        if (!$this->requireDispensingClaim([$item->docointkey])) {
+            return ['status' => 'error', 'message' => $this->dispensingClaimMessage];
+        }
+        $this->processingSteps = ['Validate return request', 'Wait for inventory access', 'Check issued batches and patient charge', 'Return stock and update patient charge', 'Verify totals and commit changes'];
+        try {
+            $this->processingStep(0);
+            $persistence = app(\App\Services\Pharmacy\ReturnPersistence::class);
+            $receipt = app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$item->docointkey], function () use ($item) {
+                return $this->perform_return_issued($item);
+            }, function ($stage) {
+                $this->processingStep(match ($stage) {
+                    'waiting' => 1,
+                    'acquired' => 2,
+                    default => 4,
+                });
+            }, [$persistence, 'verify']);
+            if ($receipt === null) return ['status' => 'error', 'message' => 'Item already returned.'];
+            $this->processingStep(count($this->processingSteps));
             $this->showReturnModal = false;
             $this->success('Item returned.');
+            return ['status' => 'success', 'message' => 'Item returned.'];
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            return ['status' => 'error', 'message' => implode(' ', \Illuminate\Support\Arr::flatten($exception->errors()))];
+        } catch (\Throwable $exception) {
+            report($exception);
+            return ['status' => 'uncertain', 'message' => 'The return result could not be confirmed. Refresh the orders before trying again.'];
         }
-        return $receipt;
     }
 
     private function perform_return_issued(DrugOrder $item)
@@ -1171,6 +1188,7 @@ class DispensingEncounter extends Component
         $issued_items = DrugStockIssue::on('hospital')->where('docointkey', $item->docointkey)->with('stock')->latest()->get();
         $returns = app(\App\Services\Pharmacy\InventoryMutation::class)->planReturns($issued_items, $this->return_qty, $item, $this->location_id);
         $persistence = app(\App\Services\Pharmacy\ReturnPersistence::class);
+        $this->processingStep(3);
         $receipt = $persistence->record($item, $returnFields);
 
         foreach ($returns as $return) {
