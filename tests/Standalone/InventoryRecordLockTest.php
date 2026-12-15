@@ -154,6 +154,7 @@ namespace App\Models\Pharmacy\Drugs {
     final class DrugStock { public static function where(...$args) { return (new \RowTest\Availability)->where(...$args); } }
 }
 namespace {
+    require dirname(__DIR__, 2) . '/app/Services/Pharmacy/InventoryWritePlan.php';
     require dirname(__DIR__, 2) . '/app/Services/Pharmacy/InventoryMutation.php';
     $inventory = new \App\Services\Pharmacy\InventoryMutation;
     $server = new \RowTest\Server;
@@ -266,14 +267,6 @@ namespace {
         \RowTest\rejects(function () use ($inventory, $identity) { $inventory->lockedRecord(\RowTest\Logs::class, $identity); }, \LogicException::class);
     });
     \RowTest\check($server->rows['pharm_drug_stock_logs'][1]['issue_qty'] === 30, 'Rollback lost summary value');
-    \RowTest\connection($a, function () use ($inventory) {
-        $inventory->runForOrders(['availability'], function () use ($inventory) {
-            $order = (object) ['dmdcomb' => 'MED', 'dmdctr' => 1, 'orderfrom' => 'FUND', 'pchrgqty' => 8];
-            $inventory->reserveStock([$order], '1');
-            \RowTest\rejects(function () use ($inventory, $order) { $inventory->reserveStock([$order, $order, $order], '1'); });
-            \RowTest\rejects(function () use ($inventory, $order) { $inventory->reserveStock([$order], '2'); });
-        });
-    });
     foreach ($server->locks as $owners) \RowTest\check(!$owners, 'Transaction left locks behind');
     echo "PASS: stock-ID deductions, independent same-medicine summaries, ID-lock refresh, missing-row creation, rollback and scoped availability (PHP doubles only).\n";
 }

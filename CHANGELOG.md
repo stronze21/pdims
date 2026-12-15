@@ -4,6 +4,8 @@
 
 ### Errors and fixes
 
+- Dispensing now locks the planned stock IDs in a consistent order and applies summary/card changes together before commit. Multi-batch returns credit only the quantity allocated to each batch.
+
 - Pending orders now load in pages with location filters applied to every status; patient search in the pharmacy copy searches all matching pages.
 - Removed medicine-wide issuance blocking: stock deductions use their stock IDs, and summaries/cards are protected by their own row IDs with coordinated creation of missing records. Order, rollback and duplicate-job safeguards remain.
 - Combined prescription-item counts into one lookup.

@@ -7,6 +7,206 @@ use Illuminate\Support\Facades\DB;
 /** Coordinates inventory writers in both applications, including legacy batch/log updates. */
 class InventoryMutation
 {
+    private static $writePlans = [];
+
+    private function currentPlan()
+    {
+        return self::$writePlans[spl_object_hash(DB::connection('hospital'))] ?? null;
+    }
+
+    private function withWritePlan(callable $operation)
+    {
+        $key = spl_object_hash(DB::connection('hospital'));
+        if (isset(self::$writePlans[$key])) return $operation();
+        $plan = new InventoryWritePlan();
+        self::$writePlans[$key] = $plan;
+        try {
+            $result = $operation();
+            $this->flushRecords($plan);
+            return $result;
+        } finally {
+            // Rollback and long-lived workers must never retain a previous plan.
+            unset(self::$writePlans[$key]);
+        }
+    }
+
+    private function stockGroup($order, $location)
+    {
+        return serialize([(string) $order->dmdcomb, (string) $order->dmdctr, (string) $order->orderfrom, (string) $location]);
+    }
+
+    private function creationResource($record, array $identity)
+    {
+        $table = strtolower(substr(strrchr('.' . $record->getTable(), '.'), 1));
+        if (!in_array($table, ['pharm_drug_stocks', 'pharm_drug_stock_logs', 'pharm_drug_stock_cards'], true)) throw new \InvalidArgumentException('Unsupported inventory record.');
+        $key = [];
+        foreach (['loc_code', 'dmdcomb', 'dmdctr', 'chrgcode'] as $column) {
+            if (!array_key_exists($column, $identity)) throw new \InvalidArgumentException('Incomplete inventory identity.');
+            $key[] = $identity[$column];
+        }
+        return $this->resource('create-' . $table, $key);
+    }
+
+    public function incrementRecord($class, array $identity, array $deltas)
+    {
+        $plan = $this->currentPlan();
+        if (!$plan || DB::connection('hospital')->transactionLevel() < 1) throw new \LogicException('Inventory deltas require a managed transaction.');
+        $plan->addRecord($class, $identity, $deltas);
+    }
+
+    private function deltaColumns($table)
+    {
+        return $table === 'pharm_drug_stock_cards'
+            ? ['iss', 'rec', 'bal']
+            : ['issue_qty', 'return_qty', 'wholesale', 'ems', 'maip', 'caf', 'ris', 'pay', 'service', 'konsulta', 'pcso', 'phic', 'opdpay', 'doh_free', 'gamot'];
+    }
+
+    private function flushRecords(InventoryWritePlan $plan)
+    {
+        if (!$plan->records) return;
+        $pending = []; $creation = [];
+        foreach ($plan->records as $entry) {
+            $record = $entry['class']::on('hospital')->firstOrNew($entry['identity']);
+            $table = strtolower(substr(strrchr('.' . $record->getTable(), '.'), 1));
+            if (!in_array($table, ['pharm_drug_stock_logs', 'pharm_drug_stock_cards'], true)) throw new \InvalidArgumentException('Unsupported inventory delta table.');
+            foreach (array_keys($entry['deltas']) as $column) {
+                if (!in_array($column, $this->deltaColumns($table), true)) throw new \InvalidArgumentException('Unsupported inventory delta column.');
+            }
+            if (!$record->exists) $creation[] = $this->creationResource($record, $entry['identity']);
+            $pending[] = $entry + ['table' => $table, 'record' => $record];
+        }
+        $this->lockResources($creation);
+        // Recheck after creation gates: another transaction may have inserted a row.
+        $existing = [];
+        foreach ($pending as &$entry) {
+            $entry['record'] = $entry['class']::on('hospital')->firstOrNew($entry['identity']);
+            if ($entry['record']->exists) $existing[$entry['table']][(string) $entry['record']->getKey()] = $entry['record'];
+        }
+        unset($entry);
+        // Stock locks were acquired before application writes. Now acquire every
+        // existing log ID, then every card ID, before changing either table.
+        foreach (['pharm_drug_stock_logs', 'pharm_drug_stock_cards'] as $table) {
+            foreach (InventoryWritePlan::sortedIds(array_keys($existing[$table] ?? [])) as $id) {
+                $row = $existing[$table][$id]->newQuery()->whereKey($id)->lockForUpdate()->first();
+                if (!$row) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Inventory changed. Refresh before continuing.']);
+                $existing[$table][$id] = $row;
+            }
+        }
+        usort($pending, function ($a, $b) {
+            $rank = ['pharm_drug_stock_logs' => 0, 'pharm_drug_stock_cards' => 1];
+            return ($rank[$a['table']] <=> $rank[$b['table']]) ?: strcmp(serialize($a['identity']), serialize($b['identity']));
+        });
+        $updates = [];
+        foreach ($pending as $entry) {
+            $record = $entry['record'];
+            if (!$record->exists) {
+                $record = $entry['class']::on('hospital')->firstOrNew($entry['identity']);
+                if (!$record->exists) {
+                    // Preserve one INSERT with meaningful initial totals, as in
+                    // the original Eloquent save, instead of inserting zeros
+                    // and firing a second update for a new record.
+                    foreach ($entry['deltas'] as $column => $amount) $record->$column = $amount;
+                    $record->save();
+                    continue;
+                }
+            }
+            $key = $entry['table'] . ':' . $record->getKey();
+            if (!isset($updates[$key])) $updates[$key] = ['table' => $entry['table'], 'record' => $record, 'deltas' => []];
+            foreach ($entry['deltas'] as $column => $amount) $updates[$key]['deltas'][$column] = ($updates[$key]['deltas'][$column] ?? 0) + $amount;
+        }
+        uasort($updates, function ($a, $b) {
+            $rank = ['pharm_drug_stock_logs' => 0, 'pharm_drug_stock_cards' => 1];
+            return ($rank[$a['table']] <=> $rank[$b['table']]) ?: InventoryWritePlan::compareIds($a['record']->getKey(), $b['record']->getKey());
+        });
+        foreach ($updates as $update) {
+            $allowed = $this->deltaColumns($update['table']);
+            $sets = []; $bindings = [];
+            foreach ($update['deltas'] as $column => $amount) {
+                if (!in_array($column, $allowed, true)) throw new \InvalidArgumentException('Unsupported inventory delta column.');
+                $sets[] = '[' . $column . '] = COALESCE([' . $column . '], 0) + ?';
+                $bindings[] = $amount;
+            }
+            $record = $update['record'];
+            if ($record->usesTimestamps() && $record->getUpdatedAtColumn()) {
+                $sets[] = '[' . $record->getUpdatedAtColumn() . '] = ?';
+                $bindings[] = $record->freshTimestampString();
+            }
+            $bindings[] = $record->getKey();
+            $changed = DB::connection('hospital')->update('UPDATE hospital.dbo.' . $update['table'] . ' SET ' . implode(', ', $sets) . ' WHERE id = ?', $bindings);
+            if ($changed !== 1) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Inventory changed. Refresh before continuing.']);
+        }
+    }
+
+    public function stocksForIssue($order, $location)
+    {
+        $plan = $this->currentPlan(); $ids = [];
+        if ($plan && $plan->plannedStocks && empty($order->ris) && !isset($plan->groups[$this->stockGroup($order, $location)])) {
+            throw new \LogicException('Attempted to issue an unplanned stock group.');
+        }
+        if ($plan && empty($order->ris) && isset($plan->groups[$this->stockGroup($order, $location)])) {
+            $ids = $plan->groups[$this->stockGroup($order, $location)]['ids'];
+        }
+        return $this->readStocksForIssue($order, $location, $ids);
+    }
+
+    private function readStocksForIssue($order, $location, array $ids = [], $preflight = false)
+    {
+        $filter = $ids ? ' AND pharm_drug_stocks.id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')' : '';
+        $columns = $preflight ? 'DISTINCT pharm_drug_stocks.id, pharm_drug_stocks.exp_date, pharm_drug_stocks.stock_bal' : 'pharm_drug_stocks.*, hdmhdrprice.dmduprice';
+        return DB::connection('hospital')->select(
+            'SELECT ' . $columns . ' FROM hospital.dbo.pharm_drug_stocks
+             JOIN hospital.dbo.hdmhdrprice ON pharm_drug_stocks.dmdprdte = hdmhdrprice.dmdprdte
+             WHERE pharm_drug_stocks.dmdcomb = ? AND pharm_drug_stocks.dmdctr = ?
+               AND pharm_drug_stocks.chrgcode = ? AND pharm_drug_stocks.loc_code = ?
+               AND pharm_drug_stocks.exp_date > ? AND pharm_drug_stocks.stock_bal > 0' . $filter . '
+             ORDER BY pharm_drug_stocks.exp_date ASC, pharm_drug_stocks.id ASC',
+            array_merge([$order->dmdcomb, $order->dmdctr, $order->orderfrom, $location, date('Y-m-d')], $ids)
+        );
+    }
+
+    public function planReturns($issues, $quantity, $order, $location)
+    {
+        try { $returns = InventoryWritePlan::allocateReturns($issues, $quantity); }
+        catch (\InvalidArgumentException $error) { throw \Illuminate\Validation\ValidationException::withMessages(['return_qty' => $error->getMessage()]); }
+        $creation = [];
+        foreach ($returns as &$entry) {
+            $issue = $entry['issue']; $source = $issue->stock;
+            $entry['identity'] = [
+                'dmdcomb' => $order->dmdcomb, 'dmdctr' => $order->dmdctr, 'loc_code' => $location,
+                'chrgcode' => $issue->chrgcode, 'exp_date' => $issue->exp_date, 'retail_price' => $order->pchrgup,
+                'drug_concat' => $source->drug_concat, 'dmdnost' => $source->dmdnost, 'strecode' => $source->strecode,
+                'formcode' => $source->formcode, 'rtecode' => $source->rtecode, 'brandname' => $source->brandname,
+                'dmdrem' => $source->dmdrem, 'dmdrxot' => $source->dmdrxot, 'gencode' => $source->gencode,
+                'dmdprdte' => $source->dmdprdte,
+            ];
+            $entry['stock'] = \App\Models\Pharmacy\Drugs\DrugStock::on('hospital')->firstOrNew($entry['identity']);
+            if (!$entry['stock']->exists) $creation[] = $this->creationResource($entry['stock'], $entry['identity']);
+        }
+        unset($entry);
+        $this->lockResources($creation);
+        $existing = [];
+        foreach ($returns as &$entry) {
+            $entry['stock'] = \App\Models\Pharmacy\Drugs\DrugStock::on('hospital')->firstOrNew($entry['identity']);
+            if ($entry['stock']->exists) $existing[(string) $entry['stock']->getKey()] = $entry['stock'];
+        }
+        unset($entry);
+        foreach (InventoryWritePlan::sortedIds(array_keys($existing)) as $id) {
+            $existing[$id] = $existing[$id]->newQuery()->whereKey($id)->lockForUpdate()->first();
+            if (!$existing[$id]) throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Return stock changed. Refresh before continuing.']);
+        }
+        $resolved = [];
+        foreach ($returns as &$entry) {
+            if ($entry['stock']->exists) $entry['stock'] = $existing[(string) $entry['stock']->getKey()];
+            else $entry['stock'] = $this->lockedRecord(\App\Models\Pharmacy\Drugs\DrugStock::class, $entry['identity'], true);
+            $id = (string) $entry['stock']->getKey();
+            if (isset($resolved[$id])) $entry['stock'] = $resolved[$id];
+            else $resolved[$id] = $entry['stock'];
+        }
+        unset($entry);
+        return $returns;
+    }
+
+
     /** Billing changes only: ownership replaces the global inventory gate. */
     public function runCharging(array $keys, $patient, callable $operation, ?callable $progress = null)
     {
@@ -18,7 +218,7 @@ class InventoryMutation
         return app(DispensingClaim::class)->forPatients([$patient], function () use ($operation, $progress) {
             return DB::connection('hospital')->transaction(function () use ($operation, $progress) {
                 if ($progress) $progress('acquired');
-                $result = $operation();
+                $result = $this->withWritePlan($operation);
                 if ($progress) $progress('committing');
                 return $result;
             });
@@ -102,7 +302,7 @@ class InventoryMutation
             }
             $this->lockResources($resources);
             if ($progress) $progress('acquired');
-            $result = $operation();
+            $result = $this->withWritePlan($operation);
             if ($progress) $progress('committing');
             return $result;
         });
@@ -149,6 +349,10 @@ class InventoryMutation
         if (!is_numeric($quantity) || !is_finite((float) $quantity) || (float) $quantity <= 0) {
             throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Issue quantities must be positive.']);
         }
+        $plan = $this->currentPlan();
+        if ($plan && $plan->plannedStocks && !isset($plan->stocks[(string) $stockId])) {
+            throw new \LogicException('Attempted to deduct an unplanned stock row.');
+        }
         $changed = $db->update(
             'UPDATE hospital.dbo.pharm_drug_stocks SET stock_bal = stock_bal - ? WHERE id = ? AND stock_bal >= ?',
             [$quantity, $stockId, $quantity]
@@ -161,29 +365,35 @@ class InventoryMutation
 
     public function reserveStock($orders, $locationId)
     {
-        if (DB::connection('hospital')->transactionLevel() < 1) {
-            throw new \LogicException('Stock checks require a transaction.');
-        }
-        // Availability is advisory. Each actual deduction acquires its stock-ID
-        // write lock through the conditional UPDATE in deductStock(). A changed
-        // balance fails that update and rolls back the complete issuance.
+        $plan = $this->currentPlan();
+        if (!$plan || DB::connection('hospital')->transactionLevel() < 1) throw new \LogicException('Stock planning requires a managed transaction.');
+        if ($plan->stocks) throw new \LogicException('Stock locks must be planned once before writes.');
+        $plan->plannedStocks = true;
         $required = [];
         foreach ($orders as $order) {
             if (!empty($order->ris)) continue;
-            $key = $order->dmdcomb . ':' . $order->dmdctr . ':' . $order->orderfrom;
+            $key = $this->stockGroup($order, $locationId);
             if (!isset($required[$key])) $required[$key] = ['order' => $order, 'qty' => 0];
             $required[$key]['qty'] += (float) $order->pchrgqty;
         }
-        ksort($required);
-        foreach ($required as $entry) {
+        foreach ($required as $key => $entry) {
             $order = $entry['order'];
-            $available = \App\Models\Pharmacy\Drugs\DrugStock::where('dmdcomb', $order->dmdcomb)
-                ->where('dmdctr', $order->dmdctr)->where('chrgcode', $order->orderfrom)
-                ->where('loc_code', $locationId)->where('exp_date', '>', date('Y-m-d'))
-                ->where('stock_bal', '>', 0)->sum('stock_bal');
-            if ($entry['qty'] <= 0 || (float) $available < $entry['qty']) {
-                throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Insufficient available stock. Refresh and select the items again.']);
-            }
+            $rows = $this->readStocksForIssue($order, $locationId, [], true);
+            try { $plan->selectStocks($key, $rows, $entry['qty']); }
+            catch (\InvalidArgumentException $error) { throw \Illuminate\Validation\ValidationException::withMessages(['stock' => $error->getMessage()]); }
+        }
+        $locked = [];
+        foreach (InventoryWritePlan::sortedIds(array_keys($plan->stocks)) as $id) {
+            // Individual primary-key reads establish lock order independently of
+            // the optimizer's scan/sort choices for a multi-row SELECT.
+            $row = DB::connection('hospital')->table('hospital.dbo.pharm_drug_stocks')->where('id', $id)->lockForUpdate()->first();
+            if (!$row) throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Stock changed. Refresh before continuing.']);
+            $locked[$id] = $row;
+        }
+        foreach ($plan->groups as $group) {
+            $available = 0;
+            foreach ($group['ids'] as $id) $available += max(0, (float) $locked[$id]->stock_bal);
+            if ($available < $group['quantity']) throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Available stock changed. Nothing was issued; refresh the orders.']);
         }
     }
 
@@ -201,7 +411,7 @@ class InventoryMutation
                 }
             }
             if ($progress) $progress('acquired');
-            $result = $operation();
+            $result = $this->withWritePlan($operation);
             if ($progress) $progress('committing');
             return $result;
         });

@@ -78,3 +78,5 @@ auth.json
 !/tests/Standalone/InventoryJobScopeTest.php
 
 !/tests/Standalone/InventoryRecordLockTest.php
+
+!/tests/Standalone/InventoryWritePlanTest.php

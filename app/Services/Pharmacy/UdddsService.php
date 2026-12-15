@@ -1165,19 +1165,7 @@ class UdddsService
 
     private function issueOne($rxo, $locationId, array $actor)
     {
-        $stocks = DB::connection('hospital')->select(
-            "SELECT pharm_drug_stocks.*, hdmhdrprice.dmduprice
-                FROM hospital.dbo.pharm_drug_stocks
-                JOIN hospital.dbo.hdmhdrprice ON pharm_drug_stocks.dmdprdte = hdmhdrprice.dmdprdte
-            WHERE pharm_drug_stocks.dmdcomb = ?
-                AND pharm_drug_stocks.dmdctr = ?
-                AND pharm_drug_stocks.chrgcode = ?
-                AND pharm_drug_stocks.loc_code = ?
-                AND pharm_drug_stocks.exp_date > ?
-                AND pharm_drug_stocks.stock_bal > 0
-            ORDER BY pharm_drug_stocks.exp_date ASC",
-            [$rxo->dmdcomb, $rxo->dmdctr, $rxo->orderfrom, $locationId, now()->toDateString()]
-        );
+        $stocks = app(InventoryMutation::class)->stocksForIssue($rxo, $locationId);
 
         if (!$stocks) {
             throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Insufficient stock. Nothing was issued; refresh the orders.']);
@@ -1269,7 +1257,7 @@ class UdddsService
             'dmdprdte' => $stock->dmdprdte,
         ]);
 
-        $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
+        $logIdentity = [
             'loc_code' => $locationId,
             'dmdcomb' => $rxo->dmdcomb,
             'dmdctr' => $rxo->dmdctr,
@@ -1277,23 +1265,24 @@ class UdddsService
             'unit_cost' => $stock->dmduprice ?? 0,
             'unit_price' => $stock->retail_price,
             'consumption_id' => $actor['consumption_id'] ?? null,
+        ];
+        app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockLog::class, $logIdentity, [
+            'issue_qty' => ($transQty),
+            'wholesale' => ($issuedDrug->wholesale),
+            'ems' => ($issuedDrug->ems),
+            'maip' => ($issuedDrug->maip),
+            'caf' => ($issuedDrug->caf),
+            'ris' => ($issuedDrug->ris ? 1 : 0),
+            'pay' => ($issuedDrug->pay),
+            'service' => ($issuedDrug->service),
+            'konsulta' => ($issuedDrug->konsulta),
+            'pcso' => ($issuedDrug->pcso),
+            'phic' => ($issuedDrug->phic),
+            'opdpay' => ($issuedDrug->opdpay),
+            'doh_free' => ($issuedDrug->doh_free),
         ]);
-        $log->issue_qty += $transQty;
-        $log->wholesale += $issuedDrug->wholesale;
-        $log->ems += $issuedDrug->ems;
-        $log->maip += $issuedDrug->maip;
-        $log->caf += $issuedDrug->caf;
-        $log->ris += $issuedDrug->ris ? 1 : 0;
-        $log->pay += $issuedDrug->pay;
-        $log->service += $issuedDrug->service;
-        $log->konsulta += $issuedDrug->konsulta;
-        $log->pcso += $issuedDrug->pcso;
-        $log->phic += $issuedDrug->phic;
-        $log->opdpay += $issuedDrug->opdpay;
-        $log->doh_free += $issuedDrug->doh_free;
-        $log->save();
 
-        $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
+        $cardIdentity = [
             'chrgcode' => $rxo->orderfrom,
             'loc_code' => $locationId,
             'dmdcomb' => $rxo->dmdcomb,
@@ -1302,9 +1291,10 @@ class UdddsService
             'stock_date' => now()->toDateString(),
             'drug_concat' => $concat,
             'dmdprdte' => $stock->dmdprdte,
+        ];
+        app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockCard::class, $cardIdentity, [
+            'iss' => ($transQty),
+            'bal' => -($transQty),
         ]);
-        $card->iss += $transQty;
-        $card->bal -= $transQty;
-        $card->save();
     }
 }

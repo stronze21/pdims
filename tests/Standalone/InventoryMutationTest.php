@@ -19,6 +19,7 @@ namespace Illuminate\Database {
     class QueryException extends \RuntimeException { public $errorInfo = []; }
 }
 namespace {
+    require dirname(__DIR__, 2) . '/app/Services/Pharmacy/InventoryWritePlan.php';
     require dirname(__DIR__, 2) . '/app/Services/Pharmacy/InventoryMutation.php';
 
     function checkInventory($condition, $message) {
