@@ -60,7 +60,13 @@ class InventoryWritePlan
             $result[] = ['issue' => $issue, 'quantity' => $take];
             $remaining -= $take;
         }
-        if ($remaining > 0) throw new \InvalidArgumentException('Return quantity exceeds the recorded stock issues.');
+        if ($remaining > 0) {
+            $available = (float) $quantity - $remaining;
+            throw new \InvalidArgumentException(
+                'Cannot return ' . $quantity . ': batch records contain only ' . $available .
+                ' returnable units. Refresh the order; if this persists, ask pharmacy support to reconcile its issue and return history. Nothing was returned.'
+            );
+        }
         return $result;
     }
 }
