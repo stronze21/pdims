@@ -20,6 +20,8 @@ final class PrescriptionPrintSignatureTest extends TestCase
             $pages = $this->pages($view, [$original, $unsigned, $current, $another]);
 
             $this->assertCount(3, $pages);
+            $this->assertStringNotContainsString('data-continuation', implode('', $pages));
+            $this->assertStringContainsString('Page 3 of 3', $pages[2]);
             $this->assertStringContainsString('Historical medicine', $pages[0]);
             $this->assertStringContainsString('Dr. Sample', $pages[0]);
             $this->assertStringContainsString('<span class="line">001234</span><strong>LICENSE NO.</strong>', $pages[0]);
@@ -48,6 +50,7 @@ final class PrescriptionPrintSignatureTest extends TestCase
         $this->assertStringContainsString(self::PNG, $pages[0]);
         $this->assertStringContainsString(self::PNG, $pages[1]);
         $this->assertStringContainsString('<ol start="11">', $pages[1]);
+        $this->assertStringContainsString('data-continuation', $pages[1]);
     }
 
     public function test_training_print_does_not_render_prescriber_metadata(): void

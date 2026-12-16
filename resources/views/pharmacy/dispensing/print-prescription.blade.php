@@ -8,9 +8,18 @@
     <style>
         * { box-sizing: border-box; }
         body { margin: 0; padding: 16px; font: 10pt/1.3 Arial, sans-serif; color: #000; }
-        .toolbar, .form { max-width: 165mm; margin: 0 auto; }
-        .toolbar { text-align: right; margin-bottom: 12px; }
-        .form { border-top: 1px solid; padding-top: 16px; overflow-wrap: anywhere; }
+        .toolbar, .form { width: 132.5mm; margin: 0 auto; }
+        .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+        .toolbar button { margin-left: auto; }
+        .toolbar small { width: 100%; }
+        /* Reserve 3 mm for printer rounding and differences in font metrics. */
+        .form { min-height: 191mm; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+        .form > * { flex-shrink: 0; }
+        .credentials .line:has(img) { min-height: 15mm; }
+        #sheets.first-header .continuation-page header,
+        #sheets.last-footer .continued footer > :not(.page-number) { display: none; }
+        footer { margin-top: auto; break-inside: avoid; }
+        .page-number { text-align: right; font-size: 9pt; margin-top: 2mm; }
         .form + .form { margin-top: 24px; }
         header { text-align: center; margin-bottom: 8px; }
         header p, h1 { margin: 0 0 2px; }
@@ -49,7 +58,7 @@
             }
         @endif
 
-        @page { margin: 10mm; }
+        @page { size: 148.5mm 210mm; margin: 8mm; }
 
         @media print {
             body { padding: 0; }
@@ -74,27 +83,31 @@
     @endphp
 
     <div class="toolbar">
+        <label><input type="checkbox" id="repeat-header" checked> Header on all pages</label>
+        <label><input type="checkbox" id="repeat-footer" checked> Footer on all pages</label>
         @if ($opdTraining ?? false)
             <a href="{{ route($prescriptionSource ? 'prescriptions.opd-walkthrough.'.$prescriptionSource : 'prescriptions.opd-walkthrough') }}">Restart walkthrough</a>
             · <a href="{{ route('prescriptions.queue.controller2') }}">Exit walkthrough</a>
             · <button type="button" disabled>Print</button>
         @else
-            <button type="button" onclick="window.print()">Print</button>
+            <button type="button" onclick="window.print()" disabled>Print</button>
         @endif
+        <small>For each prescriber, uncheck Header to show it only on the first page or Footer to show it only on the last page.</small>
     </div>
 
+    <div id="sheets">
     @foreach ($pages->isEmpty() ? [collect()] : $pages as $page)
         @php
             $firstItem = $page->first();
             $prescriber = isset($firstItem->signature_id) && !($opdTraining ?? false) ? $firstItem : null;
         @endphp
         <main class="form">
+            @if ($opdTraining ?? false)
+                <strong style="text-align: center">TRAINING SAMPLE — SYNTHETIC PATIENT RECORD</strong>
+            @endif
             <header>
-                @if ($opdTraining ?? false)
-                    <p><strong>TRAINING SAMPLE — SYNTHETIC PATIENT RECORD</strong></p>
-                @endif
                 <p class="form-code">MMMHMC-M-PHM/QP-002 Form 1 Rev. 1 – Prescription Form</p>
-                <p><strong>MARIANO MARCOS MEMORIAL HOSP. &amp; M.C.</strong></p>
+                <p><strong>MARIANO MARCOS MEMORIAL HOSPITAL AND MEDICAL CENTER</strong></p>
                 <p><strong>BATAC CITY, ILOCOS NORTE</strong></p>
                 <h1>PRESCRIPTION FORM</h1>
             </header>
@@ -114,7 +127,10 @@
                 <div class="field"><strong>DATE:</strong><span class="line">{{ $date->format('m/d/Y') }}</span></div>
             </div>
 
-            <section class="rx" aria-label="Prescription items">
+            <section class="rx" aria-label="Prescription items"
+                @if (!$loop->first && ($pages[$loop->index - 1]->last()->signature_id ?? null) === ($firstItem->signature_id ?? null))
+                    data-continuation
+                @endif>
                 <span class="rx-mark" aria-hidden="true">℞</span>
                 <ol start="{{ $itemNumber }}">
                     @foreach ($page as $item)
@@ -171,10 +187,98 @@
                     <div class="field costed"><strong>COSTED BY:</strong><span class="line"></span></div>
                     <div class="field received"><strong>RCV'D BY:</strong><span class="line"></span></div>
                 </div>
+                <div class="page-number">Page {{ $loop->iteration }} of {{ $loop->count }}</div>
             </footer>
         </main>
         @php($itemNumber += $page->count())
     @endforeach
+    </div>
+    <script>
+        // Prepare pages immediately so even an early print request has the correct layout.
+        (() => {
+            const sheets = document.getElementById('sheets');
+            const header = document.getElementById('repeat-header');
+            const footer = document.getElementById('repeat-footer');
+            const source = sheets.cloneNode(true);
+
+            function paginate() {
+                sheets.classList.toggle('first-header', !header.checked);
+                sheets.classList.toggle('last-footer', !footer.checked);
+                sheets.replaceChildren(...source.cloneNode(true).children);
+                sheets.querySelectorAll('.form').forEach(splitForm);
+                const numbers = sheets.querySelectorAll('.page-number');
+                numbers.forEach((number, index) => {
+                    number.textContent = 'Page ' + (index + 1) + ' of ' + numbers.length;
+                });
+            }
+
+            function splitForm(form) {
+                if (!form.isConnected) return;
+                const limit = parseFloat(getComputedStyle(form).minHeight);
+                let list = form.querySelector('ol');
+                const items = Array.from(list.children);
+                // Recombine the server's ten-item fallback pages for this signature.
+                while (form.nextElementSibling?.querySelector('.rx[data-continuation]')) {
+                    const continuation = form.nextElementSibling;
+                    items.push(...continuation.querySelectorAll('li'));
+                    continuation.remove();
+                }
+                list.replaceChildren();
+                for (let index = 0; index < items.length; index++) {
+                    // Reserve the footer on the last page even when it isn't repeated.
+                    form.classList.toggle('continued', index < items.length - 1);
+                    list.append(items[index]);
+                    if (form.getBoundingClientRect().height <= limit + 0.1) {
+                        continue;
+                    }
+
+                    // If a single large entry fills the sheet, carry the intact footer forward.
+                    const footerOnly = list.childElementCount === 1;
+                    if (!footerOnly) {
+                        items[index].remove();
+                        index--; // Measure this entry again on the fresh sheet.
+                    }
+                    const next = form.cloneNode(true);
+                    next.classList.add('continuation-page');
+                    const nextList = next.querySelector('ol');
+                    nextList.start = list.start + list.childElementCount;
+                    nextList.replaceChildren();
+                    form.classList.add('continued');
+                    if (footerOnly) {
+                        form.querySelector('footer').replaceChildren(form.querySelector('.page-number'));
+                        if (index === items.length - 1) next.querySelector('.rx').remove();
+                    }
+                    form.after(next);
+                    form = next;
+                    list = nextList;
+                }
+            }
+
+            for (const checkbox of [header, footer]) {
+                const key = 'pdims.prescription.print.' + checkbox.id;
+                try {
+                    const saved = localStorage.getItem(key);
+                    if (saved !== null) checkbox.checked = saved === 'true';
+                } catch {
+                    // Keep the defaults when browser storage is blocked.
+                }
+                checkbox.addEventListener('change', () => {
+                    try {
+                        localStorage.setItem(key, String(checkbox.checked));
+                    } catch {
+                        // The current preview still works without saved preferences.
+                    }
+                    paginate();
+                });
+            }
+            window.addEventListener('beforeprint', paginate);
+            paginate();
+            document.fonts.ready.then(paginate);
+            @unless ($opdTraining ?? false)
+                document.querySelector('.toolbar button').disabled = false;
+            @endunless
+        })();
+    </script>
 </body>
 
 </html>
