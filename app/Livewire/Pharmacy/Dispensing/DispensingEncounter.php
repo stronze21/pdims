@@ -662,11 +662,14 @@ class DispensingEncounter extends Component
         $cnt = 0;
         $pcchrgcod = 'P' . date('y') . '-' . sprintf('%07d', $charge_code->id);
 
-        foreach ($this->selected_items as $index => $docointkey) {
-            $this->processingStep(2, 'Processing item ' . ($index + 1) . ' of ' . count($this->selected_items));
-            $cnt += DB::connection('hospital')->update(
-                "UPDATE hospital.dbo.hrxo SET pcchrgcod = ?, estatus = 'P' WHERE docointkey = ? AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)",
-                [$pcchrgcod, trim((string) $docointkey, "'\"")]
+        // The acquired stage already streams progress. Avoid rendering and flushing
+        // HTML between writes while the transaction holds earlier order locks.
+        $keys = array_unique(array_map(static fn ($key) => trim((string) $key, "'\""), $this->selected_items));
+        $hospital = DB::connection('hospital');
+        foreach ($keys as $docointkey) {
+            $cnt += $hospital->update(
+                "UPDATE hospital.dbo.hrxo SET pcchrgcod = ?, estatus = 'P' WHERE docointkey = ? AND hpercode = ? AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)",
+                [$pcchrgcod, $docointkey, $this->hpercode]
             );
         }
 

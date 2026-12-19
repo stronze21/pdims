@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-19
+
+### Errors and fixes
+
+- Date filters refresh only date-dependent dashboard figures. Use Refresh for current inventory and queue counts.
+- Charging multiple medicines shows one progress step for the group and skips duplicate order keys.
+- Dashboard alerts count each stock lot once. Critical stock searches now filter by medicine and location correctly.
+
 ## 2026-12-14
 
 ### Errors and fixes

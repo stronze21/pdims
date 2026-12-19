@@ -73,20 +73,20 @@ class DashboardExecutive extends Component
 
     public function updatedDateRange()
     {
-        $this->loadDashboardData();
+        $this->loadDateRangeStats();
     }
 
     public function updatedCustomDateFrom()
     {
         if ($this->date_range === 'custom') {
-            $this->loadDashboardData();
+            $this->loadDateRangeStats();
         }
     }
 
     public function updatedCustomDateTo()
     {
         if ($this->date_range === 'custom') {
-            $this->loadDashboardData();
+            $this->loadDateRangeStats();
         }
     }
 
@@ -95,18 +95,23 @@ class DashboardExecutive extends Component
         $this->loadDashboardData();
     }
 
-    public function loadDashboardData()
+    private function loadDateRangeStats(): void
     {
         [$dateFrom, $dateTo] = $this->getDateRange();
 
-        $this->loadInventoryStats();
         $this->loadDispensingStats($dateFrom, $dateTo);
-        $this->loadQueueStats();
         $this->loadTopDrugs($dateFrom, $dateTo);
-        $this->loadLocations();
-        $this->loadExpiringSoon();
         $this->loadEmergencyPurchases($dateFrom, $dateTo);
         $this->loadDispensingByType($dateFrom, $dateTo);
+    }
+
+    public function loadDashboardData()
+    {
+        $this->loadDateRangeStats();
+        $this->loadInventoryStats();
+        $this->loadQueueStats();
+        $this->loadLocations();
+        $this->loadExpiringSoon();
         $this->loadDailyDispensingChart();
         $this->buildQueueStatusChart();
         $this->buildStockStatusChart();
@@ -196,46 +201,33 @@ class DashboardExecutive extends Component
         $locFilter = $this->isFiltered() ? "WHERE pds.loc_code = ?" : "";
         $locParam = $this->isFiltered() ? [$this->location_id] : [];
 
+        // Sum lots before joining issuance history so each lot counts once.
         $levels = DB::connection('hospital')->select("
-            ;WITH DrugAgg AS (
-                SELECT
-                    pds.drug_concat,
-                    SUM(pds.stock_bal) AS stock_bal,
-                    ROUND(AVG(card.iss), 0) AS avg_iss
+            ;WITH StockKeys AS (
+                SELECT pds.drug_concat, pds.loc_code, pds.dmdcomb, pds.dmdctr,
+                    SUM(SUM(pds.stock_bal)) OVER (PARTITION BY pds.drug_concat) AS stock_bal
                 FROM pharm_drug_stocks pds
-                LEFT JOIN pharm_drug_stock_reorder_levels level
-                    ON pds.dmdcomb = level.dmdcomb
-                    AND pds.dmdctr = level.dmdctr
-                    AND pds.loc_code = level.loc_code
-                LEFT JOIN pharm_drug_stock_cards card
-                    ON card.dmdcomb = pds.dmdcomb
-                    AND card.dmdctr = pds.dmdctr
-                    AND card.loc_code = pds.loc_code
-                    AND card.iss > 0
-                    AND card.stock_date BETWEEN DATEADD(DAY, -30, GETDATE()) AND GETDATE()
                 {$locFilter}
-                GROUP BY pds.drug_concat
+                GROUP BY pds.drug_concat, pds.loc_code, pds.dmdcomb, pds.dmdctr
+            ), DrugAgg AS (
+                SELECT stock.drug_concat, MAX(stock.stock_bal) AS stock_bal,
+                    ROUND(AVG(card.iss), 0) AS avg_iss
+                FROM StockKeys stock
+                LEFT JOIN pharm_drug_stock_cards card
+                    ON card.dmdcomb = stock.dmdcomb AND card.dmdctr = stock.dmdctr
+                    AND card.loc_code = stock.loc_code AND card.iss > 0
+                    AND card.stock_date BETWEEN DATEADD(DAY, -30, GETDATE()) AND GETDATE()
+                GROUP BY stock.drug_concat
+            ), Classified AS (
+                SELECT CASE
+                    WHEN stock_bal <= ROUND(avg_iss * 1.5 * 0.3, 0) THEN 'NEAR CRITICAL'
+                    WHEN (ROUND(avg_iss * 1.5, 0) - stock_bal) > 0 THEN 'CRITICAL'
+                    ELSE 'NORMAL'
+                END AS status
+                FROM DrugAgg
             )
-            SELECT
-                CASE
-                    WHEN stock_bal <= ROUND(avg_iss * 1.5 * 0.3, 0) THEN 'NEAR CRITICAL'
-                    WHEN (ROUND(avg_iss * 1.5, 0) - stock_bal) > 0 THEN 'CRITICAL'
-                    ELSE 'NORMAL'
-                END AS status,
-                COUNT(*) AS total_drugs,
-                SUM(stock_bal) AS total_stock,
-                ROUND(AVG(avg_iss), 0) AS avg_issuance
-            FROM DrugAgg
-            GROUP BY
-                CASE
-                    WHEN stock_bal <= ROUND(avg_iss * 1.5 * 0.3, 0) THEN 'NEAR CRITICAL'
-                    WHEN (ROUND(avg_iss * 1.5, 0) - stock_bal) > 0 THEN 'CRITICAL'
-                    ELSE 'NORMAL'
-                END
-            ORDER BY status
+            SELECT status, COUNT(*) AS total_drugs FROM Classified GROUP BY status
         ", $locParam);
-
-        // Results ordered alphabetically: CRITICAL, NEAR CRITICAL, NORMAL
         $this->critical_stock_count = 0;
         $this->near_reorder_count = 0;
         foreach ($levels as $level) {
