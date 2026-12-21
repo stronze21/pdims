@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-21
+
+### Errors and fixes
+
+- Dispensing groups available stock before looking up prices and medicine descriptions to reduce repeated work.
+- Dispensing narrows order checks and charge slip lookups to the selected records.
+
 ## 2026-12-19
 
 ### Errors and fixes

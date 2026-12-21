@@ -119,8 +119,8 @@ class UdddsService
     {
         if (!$keys || !self::hasHrxoColumns()) return null;
         $keys = array_map(fn ($key) => trim((string) $key, "'\""), $keys);
-        $placeholders = implode(',', array_fill(0, count($keys), '?'));
-        $rows = DB::connection('hospital')->select("SELECT * FROM hospital.dbo.hrxo WHERE docointkey IN ({$placeholders})", $keys);
+        $predicate = \App\Support\HospitalKey::orderPredicate($keys);
+        $rows = DB::connection('hospital')->select("SELECT * FROM hospital.dbo.hrxo WHERE {$predicate} AND uddds_source_docointkey IS NOT NULL", array_values($keys));
         foreach ($rows as $row) {
             if (empty($row->uddds_source_docointkey)) continue;
             try {
@@ -135,8 +135,8 @@ class UdddsService
     private function validateProcessingSchedule(array $keys): ?string
     {
         if (!$keys) return null;
-        $placeholders = implode(',', array_fill(0, count($keys), '?'));
-        $orders = DB::connection('hospital')->select("SELECT * FROM hospital.dbo.hrxo WHERE docointkey IN ({$placeholders})", $keys);
+        $predicate = \App\Support\HospitalKey::orderPredicate($keys);
+        $orders = DB::connection('hospital')->select("SELECT * FROM hospital.dbo.hrxo WHERE {$predicate}", array_values($keys));
         if (count($orders) !== count(array_unique($keys))) return 'One or more UDDDS orders no longer exist. Reload the queue.';
         foreach ($orders as $order) {
             try {

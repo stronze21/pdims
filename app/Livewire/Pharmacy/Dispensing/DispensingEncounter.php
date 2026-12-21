@@ -668,7 +668,7 @@ class DispensingEncounter extends Component
         $hospital = DB::connection('hospital');
         foreach ($keys as $docointkey) {
             $cnt += $hospital->update(
-                "UPDATE hospital.dbo.hrxo SET pcchrgcod = ?, estatus = 'P' WHERE docointkey = ? AND hpercode = ? AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)",
+                "UPDATE hospital.dbo.hrxo SET pcchrgcod = ?, estatus = 'P' WHERE docointkey = " . \App\Support\HospitalKey::parameter($docointkey) . " AND hpercode = ? AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)",
                 [$pcchrgcod, $docointkey, $this->hpercode]
             );
         }
@@ -733,7 +733,7 @@ class DispensingEncounter extends Component
     private function perform_issue_order()
     {
         $keys = array_map(function ($key) { return trim((string) $key, "'\""); }, $this->selected_items);
-        $orders = DrugOrder::whereIn('docointkey', $keys)->orderBy('docointkey')->get();
+        $orders = DrugOrder::whereRaw(\App\Support\HospitalKey::orderPredicate($keys), array_values($keys))->orderBy('docointkey')->get();
         if ($orders->isEmpty() || $orders->count() !== count($keys) || $orders->contains(function ($order) { return (float) $order->qtyissued > 0 || $order->estatus === 'S'; })) {
             throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Some selected orders are already issued or changed. Refresh the list.']);
         }
@@ -837,7 +837,7 @@ class DispensingEncounter extends Component
                     $postedAt = now();
                     $cnt = DB::connection('hospital')->update(
                         "UPDATE hospital.dbo.hrxo SET estatus = 'S', qtyissued = ?, tx_type = ?, dodtepost = ?, dotmepost = ?, deptcode = ?
-                         WHERE docointkey = ? AND (qtyissued IS NULL OR qtyissued = 0) AND estatus <> 'S' AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
+                         WHERE docointkey = " . \App\Support\HospitalKey::parameter($rxo->docointkey) . " AND (qtyissued IS NULL OR qtyissued = 0) AND estatus <> 'S' AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
                         [$rxo->pchrgqty, $tag, $postedAt, $postedAt, (string) $this->deptcode, $rxo->docointkey],
                     );
                     if ($cnt !== 1) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'The order changed. Nothing was issued; refresh the orders.']);
@@ -1146,7 +1146,7 @@ class DispensingEncounter extends Component
 
     private function perform_return_issued(DrugOrder $item)
     {
-        $item = DrugOrder::on('hospital')->where('docointkey', $item->docointkey)->lockForUpdate()->firstOrFail();
+        $item = DrugOrder::on('hospital')->whereRaw('docointkey = ' . \App\Support\HospitalKey::parameter($item->docointkey), [$item->docointkey])->lockForUpdate()->firstOrFail();
         $this->validate([
             'return_qty' => ['required', 'numeric', 'min:1', 'max:' . $item->qtyissued],
             'unit_price' => 'required',
@@ -1188,7 +1188,7 @@ class DispensingEncounter extends Component
             'pchrgup' => $item->pchrgup,
             'loc_code' => $this->location_id,
         ], \App\Services\Pharmacy\UdddsTransactionMetadata::forReturn($item));
-        $issued_items = DrugStockIssue::on('hospital')->where('docointkey', $item->docointkey)->with('stock')->latest()->get();
+        $issued_items = DrugStockIssue::on('hospital')->whereRaw('docointkey = ' . \App\Support\HospitalKey::parameter($item->docointkey), [$item->docointkey])->with('stock')->latest()->get();
         $returns = app(\App\Services\Pharmacy\InventoryMutation::class)->planReturns($issued_items, $this->return_qty, $item, $this->location_id);
         $persistence = app(\App\Services\Pharmacy\ReturnPersistence::class);
         $this->processingStep(3);
@@ -1238,7 +1238,7 @@ class DispensingEncounter extends Component
     {
         if (!$this->requireDispensingClaim([$this->selected_remarks])) return;
         $this->validate(['selected_remarks' => ['required'], 'new_remarks' => ['nullable', 'string', 'max:255']]);
-        $rxo = DrugOrder::find($this->selected_remarks);
+        $rxo = DrugOrder::whereRaw('docointkey = ' . \App\Support\HospitalKey::parameter($this->selected_remarks), [$this->selected_remarks])->first();
         $rxo->remarks = $this->new_remarks;
         $rxo->save();
         $this->closeRemarksModal();
@@ -2136,9 +2136,12 @@ class DispensingEncounter extends Component
     private function fetchStocks(): array
     {
         $drugDescription = DrugDescription::fromStock('pharm_drug_stocks');
+        $bindings = [$this->location_id];
+        $textFilter = '';
         $chargeCodeFilter = '';
         if (!empty($this->charge_code_filter)) {
-            $chargeCodeList = "'" . implode("','", $this->charge_code_filter) . "'";
+            $chargeCodeList = implode(',', array_fill(0, count($this->charge_code_filter), '?'));
+            array_push($bindings, ...array_values($this->charge_code_filter));
             $chargeCodeFilter = " AND pharm_drug_stocks.chrgcode IN ($chargeCodeList)";
         }
 
@@ -2161,25 +2164,29 @@ class DispensingEncounter extends Component
             $rxCtr = str_replace("'", "''", (string) $this->rx_dmdctr);
             $prescribedFirstOrder = "CASE WHEN pharm_drug_stocks.dmdcomb = '{$rxComb}' AND pharm_drug_stocks.dmdctr = '{$rxCtr}' THEN 0 ELSE 1 END,";
         } elseif (filled($this->generic)) {
-            $genericFilter = $this->buildStockTextFilter((string) $this->generic);
+            $textFilter = $this->buildStockTextFilter((string) $this->generic);
         }
 
-        return DB::connection('hospital')->select("SELECT TOP " . $this->stocksDisplayCount . "
-                            pharm_drug_stocks.dmdcomb, pharm_drug_stocks.dmdctr, $drugDescription AS drug_concat, hcharge.chrgdesc,
-                            pharm_drug_stocks.chrgcode, hdmhdrprice.retail_price, dmselprice, pharm_drug_stocks.loc_code,
-                            pharm_drug_stocks.dmdprdte as dmdprdte, SUM(stock_bal) as stock_bal, MAX(id) as id, MIN(exp_date) as exp_date,
-                            hdmhdrprice.acquisition_cost, DATEDIFF(day, GETDATE(), MIN(exp_date)) as days_to_expiry
-                        FROM hospital.dbo.pharm_drug_stocks WITH (NOLOCK)
-                        INNER JOIN hcharge on hcharge.chrgcode = pharm_drug_stocks.chrgcode
-                        INNER JOIN hdmhdrprice on hdmhdrprice.dmdprdte = pharm_drug_stocks.dmdprdte
-                        WHERE loc_code = '" . $this->location_id . "'
-                        $genericFilter
-                        $chargeCodeFilter
-                        AND stock_bal > 0
-                        GROUP BY pharm_drug_stocks.dmdcomb, pharm_drug_stocks.dmdctr, pharm_drug_stocks.chrgcode,
-                                 hdmhdrprice.retail_price, hdmhdrprice.acquisition_cost, dmselprice,
-                                 hcharge.chrgdesc, pharm_drug_stocks.loc_code, pharm_drug_stocks.dmdprdte
-                        ORDER BY $prescribedFirstOrder $drugDescription");
+        $limit = max(1, (int) $this->stocksDisplayCount);
+        return DB::connection('hospital')->select("
+            ;WITH AvailableStock AS (
+                SELECT dmdcomb, dmdctr, chrgcode, loc_code, dmdprdte,
+                       SUM(stock_bal) AS stock_bal, MAX(id) AS id, MIN(exp_date) AS exp_date
+                FROM hospital.dbo.pharm_drug_stocks WITH (NOLOCK)
+                WHERE loc_code = ? AND stock_bal > 0
+                    $genericFilter
+                    $chargeCodeFilter
+                GROUP BY dmdcomb, dmdctr, chrgcode, loc_code, dmdprdte
+            )
+            SELECT TOP ($limit) pharm_drug_stocks.*, description.drug_concat,
+                   c.chrgdesc, p.retail_price, p.dmselprice, p.acquisition_cost,
+                   DATEDIFF(day, GETDATE(), pharm_drug_stocks.exp_date) AS days_to_expiry
+            FROM AvailableStock AS pharm_drug_stocks
+            INNER JOIN hcharge c ON c.chrgcode = pharm_drug_stocks.chrgcode
+            INNER JOIN hdmhdrprice p ON p.dmdprdte = pharm_drug_stocks.dmdprdte
+            CROSS APPLY (SELECT $drugDescription AS drug_concat) AS description
+            WHERE 1 = 1 $textFilter
+            ORDER BY $prescribedFirstOrder description.drug_concat, pharm_drug_stocks.id", $bindings);
     }
 
     private function sameEquivalenceGroup($leftComb, $leftCtr, $rightComb, $rightCtr): bool
@@ -2204,7 +2211,7 @@ class DispensingEncounter extends Component
             return '';
         }
 
-        $column = 'LOWER(' . DrugDescription::fromStock('pharm_drug_stocks') . ')';
+        $column = 'LOWER(description.drug_concat)';
 
         return $tokens->map(function (string $token) use ($column) {
             $patterns = [$token];

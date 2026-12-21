@@ -29,7 +29,7 @@ class RxoChargeSlip extends Component
 
     public function render()
     {
-        $rxo = DrugOrder::where('pcchrgcod', $this->pcchrgcod)
+        $rxo = DrugOrder::whereRaw('pcchrgcod = ' . \App\Support\HospitalKey::parameter($this->pcchrgcod), [$this->pcchrgcod])
             ->with('dm', 'patient', 'prescription_data', 'returns')
             ->latest('dodate')
             ->get();

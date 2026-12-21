@@ -126,7 +126,10 @@ class PatientsList extends Component
 
     public function loadPatientEncounters()
     {
-        $this->patientEncounters = EncounterLog::where('hpercode', $this->selectedHpercode)
+        $this->patientEncounters = EncounterLog::whereRaw(
+            'hpercode = ' . \App\Support\HospitalKey::parameter($this->selectedHpercode),
+            [$this->selectedHpercode]
+        )
             ->where('toecode', '!=', 'WALKN')
             ->where('toecode', '!=', '32')
             ->with([

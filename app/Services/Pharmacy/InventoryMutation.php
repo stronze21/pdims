@@ -211,7 +211,7 @@ class InventoryMutation
     public function runCharging(array $keys, $patient, callable $operation, ?callable $progress = null)
     {
         $keys = array_values(array_unique(array_map(function ($key) { return trim((string) $key, "'\""); }, $keys)));
-        $patients = DB::connection('hospital')->table('hospital.dbo.hrxo')->whereIn('docointkey', $keys)->pluck('hpercode')->all();
+        $patients = DB::connection('hospital')->table('hospital.dbo.hrxo')->whereRaw(\App\Support\HospitalKey::orderPredicate($keys), $keys)->pluck('hpercode')->all();
         if (!$keys || count($patients) !== count($keys) || count(array_filter($patients, function ($value) use ($patient) { return trim((string) $value) !== trim((string) $patient); }))) {
             throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Selected orders do not match this patient. Refresh the orders.']);
         }
