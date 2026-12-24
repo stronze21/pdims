@@ -2241,7 +2241,10 @@
     @endunless
     {{-- Print Prescriptions Modal --}}
     <x-dispensing-dialog model="showPrintModal" title="Print Prescriptions" box-class="max-w-3xl">
-        <div class="space-y-4">
+        @php
+            $printUpdates = 'printIncludeInactive,printDeductIssued,selectAllPrintItems,togglePrintItemSelection';
+        @endphp
+        <fieldset class="min-w-0 space-y-4" wire:loading.attr="disabled" wire:target="{{ $printUpdates }}">
             <div class="p-3 rounded-lg bg-base-200">
                 <div class="text-sm">
                     <strong>Patient:</strong> {{ $patlast ?? '' }}, {{ $patfirst ?? '' }} {{ $patmiddle ?? '' }}
@@ -2250,7 +2253,14 @@
             </div>
 
             <div class="flex items-center justify-between mb-3">
-                <div class="font-semibold">Print Options</div>
+                <div class="flex items-center gap-2 font-semibold">
+                    Print Options
+                    <span wire:loading.inline-flex wire:target="{{ $printUpdates }}" role="status"
+                        class="items-center gap-1 text-xs font-normal text-primary">
+                        <span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                        Updating…
+                    </span>
+                </div>
                 <label class="flex items-center gap-2 text-sm">
                     <input type="checkbox" class="checkbox checkbox-sm checkbox-primary"
                         wire:model.live="printIncludeInactive">
@@ -2274,7 +2284,8 @@
                         </div>
                     </div>
 
-                    <div class="overflow-x-auto max-h-96 overflow-y-auto border rounded">
+                    <div class="overflow-x-auto max-h-96 overflow-y-auto border rounded"
+                        wire:loading.class="opacity-50" wire:target="{{ $printUpdates }}">
                         <table class="table table-sm">
                             <thead class="sticky top-0 bg-base-100">
                                 <tr>
@@ -2293,9 +2304,12 @@
                             </thead>
                             <tbody>
                                 @foreach ($printItems as $pItem)
-                                    <tr class="hover">
+                                    <tr class="hover" wire:key="print-item-{{ $pItem['id'] }}">
                                         <td>
+                                            <span wire:loading wire:target="togglePrintItemSelection({{ $pItem['id'] }})"
+                                                class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
                                             <input type="checkbox" class="checkbox checkbox-sm checkbox-primary" data-opd-action="select-print-item"
+                                                wire:loading.remove wire:target="togglePrintItemSelection({{ $pItem['id'] }})"
                                                 aria-label="Include {{ $pItem['drug_concat'] }} in the prescription"
                                                 @if (in_array($pItem['id'], $printSelectedItems)) checked @endif
                                                 wire:click="togglePrintItemSelection({{ $pItem['id'] }})">
@@ -2334,12 +2348,12 @@
                     No prescription items found for the current filter
                 </div>
             @endif
-        </div>
+        </fieldset>
         <x-slot:actions>
             <x-mary-button label="Cancel" x-on:click="dismissPreparedDialog(model, closeMethod)" />
             <x-mary-button label="Print Selected Items" icon="o-printer" class="btn-primary" data-opd-action="print-selected"
                 :disabled="($opdTraining ?? false) && !$printSelectedItems"
-                wire:click="printPrescriptions" spinner />
+                wire:click="printPrescriptions" :spinner="$printUpdates . ',printPrescriptions'" />
         </x-slot:actions>
     </x-dispensing-dialog>
 
@@ -2424,13 +2438,8 @@
                     .replace('__slip__', encodeURIComponent(pcchrgcod));
                 $wire.$el.dispatchEvent(new CustomEvent('preview-charge-slip', { detail: { url } }));
             });
-
-            $wire.on('open-print-window', ({
-                url
-            }) => {
-                window.open(url, '_blank', 'width=800,height=600');
-            });
         </script>
     @endscript
+    @include('livewire.pharmacy.partials.prescription-print-window')
     @endunless
 </div>

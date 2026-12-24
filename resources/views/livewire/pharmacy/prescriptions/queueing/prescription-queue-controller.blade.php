@@ -435,8 +435,11 @@
 
     {{-- Print Prescription Modal --}}
     <x-mary-modal wire:model="showPrintModal" title="Print Prescription" box-class="w-11/12 max-w-4xl">
+        @php
+            $printUpdates = 'printIncludeInactive,printDeductIssued,selectAllItems,deselectAllItems,toggleItemSelection';
+        @endphp
         @if ($printQueue)
-            <div class="space-y-4">
+            <fieldset class="min-w-0 space-y-4" wire:loading.attr="disabled" wire:target="{{ $printUpdates }}">
                 <div class="grid grid-cols-2 gap-4 p-4 bg-base-200 rounded">
                     <div>
                         <div class="text-sm opacity-70">Queue Number</div>
@@ -453,7 +456,14 @@
                 </div>
 
                 <div class="flex items-center justify-between">
-                    <div class="font-semibold">Print Options</div>
+                    <div class="flex items-center gap-2 font-semibold">
+                        Print Options
+                        <span wire:loading.inline-flex wire:target="{{ $printUpdates }}" role="status"
+                            class="items-center gap-1 text-xs font-normal text-primary">
+                            <span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                            Updating…
+                        </span>
+                    </div>
                     <label class="flex items-center gap-2 text-sm">
                         <input type="checkbox" class="checkbox checkbox-sm checkbox-primary"
                             wire:model.live="printIncludeInactive">
@@ -480,7 +490,8 @@
                             </div>
                         </div>
 
-                        <div class="overflow-x-auto max-h-96 overflow-y-auto border rounded">
+                        <div class="overflow-x-auto max-h-96 overflow-y-auto border rounded"
+                            wire:loading.class="opacity-50" wire:target="{{ $printUpdates }}">
                             <table class="table table-sm">
                                 <thead class="sticky top-0 bg-base-100">
                                     <tr>
@@ -499,9 +510,12 @@
                                 </thead>
                                 <tbody>
                                     @foreach ($printItems as $item)
-                                        <tr class="hover">
+                                        <tr class="hover" wire:key="queue-print-item-{{ $item['id'] }}">
                                             <td>
+                                                <span wire:loading wire:target="toggleItemSelection({{ $item['id'] }})"
+                                                    class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
                                                 <input type="checkbox" class="checkbox checkbox-sm checkbox-primary"
+                                                    wire:loading.remove wire:target="toggleItemSelection({{ $item['id'] }})"
                                                     @if (in_array($item['id'], $selectedItems)) checked @endif
                                                     wire:click="toggleItemSelection({{ $item['id'] }})">
                                             </td>
@@ -537,13 +551,18 @@
                         </div>
                     </div>
                 @endif
-            </div>
+            </fieldset>
         @endif
 
         <x-slot:actions>
             <button wire:click="$set('showPrintModal', false)" class="btn">Cancel</button>
-            <button wire:click="printPrescription" class="btn btn-primary">
-                <x-mary-icon name="o-printer" class="w-4 h-4" />
+            <button wire:click="printPrescription" class="btn btn-primary"
+                wire:loading.attr="disabled" wire:target="{{ $printUpdates }},printPrescription">
+                <span wire:loading wire:target="{{ $printUpdates }},printPrescription"
+                    class="loading loading-spinner loading-sm" aria-hidden="true"></span>
+                <span wire:loading.remove wire:target="{{ $printUpdates }},printPrescription">
+                    <x-mary-icon name="o-printer" class="w-4 h-4" />
+                </span>
                 Print Selected Items
             </button>
         </x-slot:actions>
@@ -604,13 +623,6 @@
         </x-mary-modal>
     @endif
     @unless($opdTraining ?? false)
-    {{-- Print Window Script --}}
-    <script>
-        document.addEventListener('livewire:initialized', () => {
-            @this.on('open-print-window', (event) => {
-                window.open(event.url, '_blank', 'width=800,height=600');
-            });
-        });
-    </script>
+        @include('livewire.pharmacy.partials.prescription-print-window')
     @endunless
 </div>
