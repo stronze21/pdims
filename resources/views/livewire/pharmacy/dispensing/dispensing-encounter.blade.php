@@ -809,7 +809,16 @@
                                         {{ number_format($rxo->pchrgqty, 0) }}
                                     </td>
                                     <td class="text-xs text-center font-semibold">
-                                        {{ number_format($rxo->qtyissued ?? 0, 0) }}
+                                        <span class="inline-flex items-center gap-1">
+                                            {{ number_format($rxo->qtyissued ?? 0, 0) }}
+                                            @if (!($opdTraining ?? false) && $rxo->estatus == 'S' && $rxo->qtyissued > 0)
+                                                <button type="button" class="btn btn-ghost btn-xs btn-square text-error"
+                                                    title="Return item" aria-label="Return {{ $rxo->drug_concat }}"
+                                                    x-on:click="openPreparedDialog('showReturnModal', 'openReturnModal', @js($rxo->docointkey), @js($rxo->pchrgup))">
+                                                    <x-heroicon-o-arrow-uturn-left class="w-4 h-4" />
+                                                </button>
+                                            @endif
+                                        </span>
                                     </td>
                                     <td class="text-xs text-center">
                                         {{ number_format($rxo->qtybal ?? 0, 0) }}
