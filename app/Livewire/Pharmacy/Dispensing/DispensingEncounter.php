@@ -1367,6 +1367,7 @@ class DispensingEncounter extends Component
 
     public function openEncounterSelector()
     {
+        $this->reset('encounter_area_filter');
         $this->reset('selector_search_hpercode', 'selector_search_lastname', 'selector_search_firstname', 'selector_patient_results');
 
         if ($this->hpercode) {
@@ -1416,6 +1417,8 @@ class DispensingEncounter extends Component
 
         if ($this->selector_patient_results->isEmpty()) {
             $this->warning('No patients found.');
+        } elseif ($this->selector_search_hpercode && $this->selector_patient_results->count() === 1) {
+            $this->selectorSelectPatient($this->selector_patient_results->first()->hpercode);
         }
     }
 
@@ -1427,6 +1430,7 @@ class DispensingEncounter extends Component
         $this->selector_selected_hpercode = $hpercode;
         $this->selector_patient_name = trim($patient->patlast . ', ' . $patient->patfirst . ' ' . $patient->patmiddle);
         $this->selector_patient_results = [];
+        $this->reset('encounter_area_filter');
 
         $this->loadPatientEncountersList();
     }
@@ -1479,6 +1483,10 @@ class DispensingEncounter extends Component
         ", [$hpercode]))->all();
 
         $this->reset('selected_encounter_code', 'selected_encounter_prescriptions', 'selected_encounter_orders', 'encounter_detail_tab');
+
+        if ($filter === 'all' && count($this->patient_encounters) === 1) {
+            $this->selectEncounterPrescriptions($this->patient_encounters[0]->enccode);
+        }
     }
 
     public function updatedEncounterAreaFilter()

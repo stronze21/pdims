@@ -1724,26 +1724,33 @@
                     @else
                         <div class="space-y-2">
                             <div class="text-xs font-semibold text-base-content/70">Search Patient</div>
-                            <div class="flex gap-2">
+                            <form class="flex flex-wrap gap-2" wire:submit="selectorSearchPatients">
                                 <x-mary-input wire:model="selector_search_hpercode" placeholder="Hospital #"
-                                    class="input-sm flex-1" />
+                                    aria-label="Hospital number" enterkeyhint="search" class="input-sm flex-1" />
                                 <x-mary-input wire:model="selector_search_lastname" placeholder="Last Name"
                                     class="input-sm flex-1" />
                                 <x-mary-input wire:model="selector_search_firstname" placeholder="First Name"
                                     class="input-sm flex-1" />
                                 <x-mary-button label="Search" icon="o-magnifying-glass" class="btn-sm btn-primary"
-                                    wire:click="selectorSearchPatients" spinner />
-                            </div>
+                                    type="submit" spinner="selectorSearchPatients" />
+                            </form>
                             @if (count($selector_patient_results) > 0)
-                                <div class="max-h-40 overflow-y-auto border rounded border-base-300 bg-base-100">
+                                <div class="flex items-center gap-2 pt-2 text-sm font-semibold" role="status">
+                                    <span class="badge badge-primary">{{ count($selector_patient_results) }}</span>
+                                    {{ count($selector_patient_results) === 1 ? 'Patient found' : 'Patients found' }}
+                                </div>
+                                <div class="max-h-60 space-y-2 overflow-y-auto" wire:loading.class="opacity-50" wire:target="selectorSearchPatients">
                                     @foreach ($selector_patient_results as $selectorPat)
-                                        <div wire:key="sel-pat-{{ $selectorPat->hpercode }}"
-                                            class="flex items-center justify-between px-3 py-1.5 text-xs border-b border-base-200 cursor-pointer hover:bg-base-200/50"
+                                        <button type="button" wire:key="sel-pat-{{ $selectorPat->hpercode }}"
+                                            class="flex w-full items-center justify-between gap-3 rounded-lg border border-l-4 border-primary bg-base-100 px-4 py-3 text-left text-sm hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                                             wire:click="selectorSelectPatient('{{ $selectorPat->hpercode }}')">
-                                            <span class="font-medium">{{ $selectorPat->patlast }},
-                                                {{ $selectorPat->patfirst }} {{ $selectorPat->patmiddle }}</span>
-                                            <span class="text-base-content/50">{{ $selectorPat->hpercode }}</span>
-                                        </div>
+                                            <span>
+                                                <strong class="block">{{ $selectorPat->patlast }},
+                                                    {{ $selectorPat->patfirst }} {{ $selectorPat->patmiddle }}</strong>
+                                                <span class="text-xs text-base-content/80">Hospital # {{ $selectorPat->hpercode }}</span>
+                                            </span>
+                                            <span class="text-xs font-semibold text-primary">View encounters &rarr;</span>
+                                        </button>
                                     @endforeach
                                 </div>
                             @endif
@@ -2021,7 +2028,7 @@
                             </div>
                         </div>
                     </div>
-                @else
+                @elseif (count($selector_patient_results) === 0)
                     <div
                         class="py-12 text-center text-base-content/50 min-h-[300px] flex flex-col items-center justify-center">
                         <x-heroicon-o-magnifying-glass class="w-10 h-10 mx-auto mb-3 opacity-30" />

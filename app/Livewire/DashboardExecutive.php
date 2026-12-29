@@ -4,16 +4,18 @@ namespace App\Livewire;
 
 use Carbon\Carbon;
 use Livewire\Component;
-use Illuminate\Support\Facades\Auth;
+use App\Services\Pharmacy\DashboardOrders;
+use App\Services\Pharmacy\DashboardRead;
+use App\Services\Pharmacy\StockLevels;
 use Illuminate\Support\Facades\DB;
 use App\Models\Pharmacy\Drugs\DrugStock;
 use App\Models\Pharmacy\Drugs\DrugEmergencyPurchase;
-use App\Models\Pharmacy\Dispensing\DrugOrder;
 use App\Models\Pharmacy\PharmLocation;
 use App\Models\Pharmacy\Prescriptions\PrescriptionQueue;
 
 class DashboardExecutive extends Component
 {
+    public bool $timedOut = false;
     public string $date_range = 'today';
     public string $custom_date_from = '';
     public string $custom_date_to = '';
@@ -62,7 +64,6 @@ class DashboardExecutive extends Component
         $this->custom_date_from = Carbon::now()->startOfMonth()->format('Y-m-d');
         $this->custom_date_to = Carbon::now()->format('Y-m-d');
 
-        $this->loadLocationOptions();
         $this->loadDashboardData();
     }
 
@@ -73,20 +74,20 @@ class DashboardExecutive extends Component
 
     public function updatedDateRange()
     {
-        $this->loadDateRangeStats();
+        $this->loadDashboardData(true);
     }
 
     public function updatedCustomDateFrom()
     {
         if ($this->date_range === 'custom') {
-            $this->loadDateRangeStats();
+            $this->loadDashboardData(true);
         }
     }
 
     public function updatedCustomDateTo()
     {
         if ($this->date_range === 'custom') {
-            $this->loadDateRangeStats();
+            $this->loadDashboardData(true);
         }
     }
 
@@ -95,34 +96,28 @@ class DashboardExecutive extends Component
         $this->loadDashboardData();
     }
 
-    private function loadDateRangeStats(): void
+    private function loadDateRangeStats(bool $includeChart): void
     {
         [$dateFrom, $dateTo] = $this->getDateRange();
 
-        $this->loadDispensingStats($dateFrom, $dateTo);
-        $this->loadTopDrugs($dateFrom, $dateTo);
+        $this->loadDispensingStats($dateFrom, $dateTo, $includeChart);
         $this->loadEmergencyPurchases($dateFrom, $dateTo);
-        $this->loadDispensingByType($dateFrom, $dateTo);
     }
 
-    public function loadDashboardData()
+    public function loadDashboardData(bool $datesOnly = false)
     {
-        $this->loadDateRangeStats();
-        $this->loadInventoryStats();
-        $this->loadQueueStats();
-        $this->loadLocations();
-        $this->loadExpiringSoon();
-        $this->loadDailyDispensingChart();
-        $this->buildQueueStatusChart();
-        $this->buildStockStatusChart();
-    }
-
-    private function loadLocationOptions()
-    {
-        $this->location_options = PharmLocation::orderBy('description')
-            ->get()
-            ->map(fn ($loc) => ['id' => (string) $loc->id, 'description' => $loc->description])
-            ->toArray();
+        $datesOnly = $datesOnly && !$this->timedOut;
+        $this->timedOut = !DashboardRead::attempt(function () use ($datesOnly) {
+            $this->loadDateRangeStats(!$datesOnly);
+            if (!$datesOnly) {
+                $this->loadInventoryStats();
+                $this->loadQueueStats();
+                $this->loadLocations();
+                $this->loadExpiringSoon();
+                $this->buildQueueStatusChart();
+                $this->buildStockStatusChart();
+            }
+        });
     }
 
     private function isFiltered(): bool
@@ -172,62 +167,18 @@ class DashboardExecutive extends Component
     {
         $sixMonthsFromNow = Carbon::now()->addMonths(6)->format('Y-m-d');
 
-        $nearExpiryQuery = DrugStock::where('exp_date', '<', $sixMonthsFromNow)
-            ->where('exp_date', '>', now())
-            ->where('stock_bal', '>', 0);
-        if ($this->isFiltered()) {
-            $nearExpiryQuery->where('loc_code', $this->location_id);
-        }
-        $this->near_expiry_count = $nearExpiryQuery->count();
+        $now = now();
+        $counts = DrugStock::where('stock_bal', '>', 0)
+            ->when($this->isFiltered(), fn ($q) => $q->where('loc_code', $this->location_id))
+            ->selectRaw('COUNT(*) AS items,
+                COUNT(CASE WHEN exp_date > ? AND exp_date < ? THEN 1 END) AS near_expiry,
+                COUNT(CASE WHEN exp_date <= ? THEN 1 END) AS expired', [$now, $sixMonthsFromNow, $now])
+            ->toBase()->first();
+        $this->total_stock_items = (int) $counts->items;
+        $this->near_expiry_count = (int) $counts->near_expiry;
+        $this->expired_count = (int) $counts->expired;
 
-        $expiredQuery = DrugStock::where('exp_date', '<=', now())
-            ->where('stock_bal', '>', 0);
-        if ($this->isFiltered()) {
-            $expiredQuery->where('loc_code', $this->location_id);
-        }
-        $this->expired_count = $expiredQuery->count();
-
-        $totalQuery = DrugStock::where('stock_bal', '>', 0);
-        if ($this->isFiltered()) {
-            $totalQuery->where('loc_code', $this->location_id);
-        }
-        $this->total_stock_items = $totalQuery->count();
-
-        // Near reorder / Critical stock using CTE based on avg daily issuance (last 30 days)
-        // Matches the v1 (ihomis_pharmacy) Dashboard computation:
-        //   reorder_level = avg_iss * 1.5
-        //   CRITICAL = stock below reorder level
-        //   NEAR CRITICAL = stock at 30% or less of reorder level
-        $locFilter = $this->isFiltered() ? "WHERE pds.loc_code = ?" : "";
-        $locParam = $this->isFiltered() ? [$this->location_id] : [];
-
-        // Sum lots before joining issuance history so each lot counts once.
-        $levels = DB::connection('hospital')->select("
-            ;WITH StockKeys AS (
-                SELECT pds.drug_concat, pds.loc_code, pds.dmdcomb, pds.dmdctr,
-                    SUM(SUM(pds.stock_bal)) OVER (PARTITION BY pds.drug_concat) AS stock_bal
-                FROM pharm_drug_stocks pds
-                {$locFilter}
-                GROUP BY pds.drug_concat, pds.loc_code, pds.dmdcomb, pds.dmdctr
-            ), DrugAgg AS (
-                SELECT stock.drug_concat, MAX(stock.stock_bal) AS stock_bal,
-                    ROUND(AVG(card.iss), 0) AS avg_iss
-                FROM StockKeys stock
-                LEFT JOIN pharm_drug_stock_cards card
-                    ON card.dmdcomb = stock.dmdcomb AND card.dmdctr = stock.dmdctr
-                    AND card.loc_code = stock.loc_code AND card.iss > 0
-                    AND card.stock_date BETWEEN DATEADD(DAY, -30, GETDATE()) AND GETDATE()
-                GROUP BY stock.drug_concat
-            ), Classified AS (
-                SELECT CASE
-                    WHEN stock_bal <= ROUND(avg_iss * 1.5 * 0.3, 0) THEN 'NEAR CRITICAL'
-                    WHEN (ROUND(avg_iss * 1.5, 0) - stock_bal) > 0 THEN 'CRITICAL'
-                    ELSE 'NORMAL'
-                END AS status
-                FROM DrugAgg
-            )
-            SELECT status, COUNT(*) AS total_drugs FROM Classified GROUP BY status
-        ", $locParam);
+        $levels = StockLevels::fetch($this->location_id);
         $this->critical_stock_count = 0;
         $this->near_reorder_count = 0;
         foreach ($levels as $level) {
@@ -239,32 +190,21 @@ class DashboardExecutive extends Component
         }
     }
 
-    private function loadDispensingStats($dateFrom, $dateTo)
+    private function loadDispensingStats($dateFrom, $dateTo, bool $includeChart)
     {
         $from = $dateFrom->format('Y-m-d H:i:s');
         $to = $dateTo->format('Y-m-d H:i:s');
 
-        // Pending/Charged orders - matches v1 computation
-        // Groups by pcchrgcod to count unique charge slips where order is
-        // pending (U), partially charged (P with no pcchrgcod), or issued but uncharged (S with no pcchrgcod)
-        $locFilter = $this->isFiltered() ? "AND rxo.loc_code = ?" : "";
-        $pendingParams = $this->isFiltered() ? [$from, $to, $this->location_id] : [$from, $to];
-
-        $this->pending_orders = count(DB::connection('hospital')->select("
-            SELECT rxo.pcchrgcod
-            FROM hrxo rxo
-            WHERE (dodate BETWEEN ? AND ?)
-                AND ((rxo.estatus = 'U' OR rxo.estatus = 'P')
-                    OR (rxo.estatus = 'S' AND (rxo.pcchrgcod IS NULL OR rxo.pcchrgcod = '')))
-                {$locFilter}
-            GROUP BY rxo.pcchrgcod
-        ", $pendingParams));
-
-        $baseQuery = fn () => DrugOrder::whereBetween('dodate', [$from, $to])
-            ->when($this->isFiltered(), fn ($q) => $q->where('loc_code', $this->location_id));
-
-        $this->charged_orders = $baseQuery()->where('estatus', 'P')->count();
-        $this->issued_orders = $baseQuery()->where('estatus', 'S')->count();
+        $sets = DashboardOrders::fetch($from, $to, $this->location_id, $includeChart);
+        $counts = $sets[0][0];
+        $this->top_drugs = $sets[1];
+        $this->dispensing_by_type = $sets[2];
+        if ($includeChart) {
+            $this->buildDailyDispensingChart($sets[3]);
+        }
+        $this->pending_orders = (int) $counts->pending;
+        $this->charged_orders = (int) $counts->charged;
+        $this->issued_orders = (int) $counts->issued;
 
         $returnQuery = DB::connection('hospital')->table('hrxoreturn')
             ->whereBetween('returndate', [$from, $to]);
@@ -276,93 +216,39 @@ class DashboardExecutive extends Component
 
     private function loadQueueStats()
     {
-        try {
-            $todayQueues = PrescriptionQueue::whereDate('queued_at', today())
-                ->when($this->isFiltered(), fn ($q) => $q->where('location_code', $this->location_id));
+        $rows = DashboardRead::run(fn () => PrescriptionQueue::query()
+            ->where('queued_at', '>=', today())
+            ->where('queued_at', '<', today()->addDay())
+            ->when($this->isFiltered(), fn ($q) => $q->where('location_code', $this->location_id))
+            ->selectRaw("queue_status, COUNT(*) AS items,
+                AVG(DATEDIFF(SECOND, queued_at, preparing_at) / 60.0) AS wait_minutes,
+                AVG(DATEDIFF(SECOND, preparing_at, dispensed_at) / 60.0) AS processing_minutes")
+            ->groupBy('queue_status')->toBase()->get()->keyBy('queue_status'), 'webapp');
 
-            $this->queue_total = (clone $todayQueues)->count();
-            $this->queue_waiting = (clone $todayQueues)->where('queue_status', 'waiting')->count();
-            $this->queue_preparing = (clone $todayQueues)->where('queue_status', 'preparing')->count();
-            $this->queue_charging = (clone $todayQueues)->where('queue_status', 'charging')->count();
-            $this->queue_ready = (clone $todayQueues)->where('queue_status', 'ready')->count();
-            $this->queue_dispensed = (clone $todayQueues)->where('queue_status', 'dispensed')->count();
-            $this->queue_cancelled = (clone $todayQueues)->where('queue_status', 'cancelled')->count();
-
-            // Average wait time (queued_at to preparing_at for dispensed queues)
-            $dispensedQueues = PrescriptionQueue::whereDate('queued_at', today())
-                ->when($this->isFiltered(), fn ($q) => $q->where('location_code', $this->location_id))
-                ->where('queue_status', 'dispensed')
-                ->whereNotNull('preparing_at')
-                ->get();
-
-            if ($dispensedQueues->count() > 0) {
-                $this->avg_wait_time = round($dispensedQueues->avg(function ($q) {
-                    return $q->queued_at->diffInMinutes($q->preparing_at);
-                }), 1);
-            } else {
-                $this->avg_wait_time = null;
-            }
-
-            // Average processing time (preparing_at to dispensed_at)
-            $processedQueues = PrescriptionQueue::whereDate('queued_at', today())
-                ->when($this->isFiltered(), fn ($q) => $q->where('location_code', $this->location_id))
-                ->where('queue_status', 'dispensed')
-                ->whereNotNull('preparing_at')
-                ->whereNotNull('dispensed_at')
-                ->get();
-
-            if ($processedQueues->count() > 0) {
-                $this->avg_processing_time = round($processedQueues->avg(function ($q) {
-                    return $q->preparing_at->diffInMinutes($q->dispensed_at);
-                }), 1);
-            } else {
-                $this->avg_processing_time = null;
-            }
-        } catch (\Exception $e) {
-            // Queue table may not exist or be accessible
+        $this->queue_total = $rows->sum('items');
+        foreach (['waiting', 'preparing', 'charging', 'ready', 'dispensed', 'cancelled'] as $status) {
+            $this->{'queue_'.$status} = (int) ($rows[$status]->items ?? 0);
         }
-    }
-
-    private function loadTopDrugs($dateFrom, $dateTo)
-    {
-        $from = $dateFrom->format('Y-m-d H:i:s');
-        $to = $dateTo->format('Y-m-d H:i:s');
-
-        $locFilter = $this->isFiltered() ? "AND rxo.loc_code = ?" : "";
-        $params = $this->isFiltered() ? [$from, $to, $this->location_id] : [$from, $to];
-
-        $this->top_drugs = DB::connection('hospital')->select("
-            SELECT TOP 10
-                dm.drug_concat,
-                SUM(rxo.qtyissued) as total_issued,
-                COUNT(DISTINCT rxo.enccode) as encounter_count
-            FROM hrxo rxo
-            INNER JOIN hdmhdr dm ON rxo.dmdcomb = dm.dmdcomb AND rxo.dmdctr = dm.dmdctr
-            WHERE rxo.estatus = 'S'
-                AND rxo.dodate BETWEEN ? AND ?
-                AND rxo.qtyissued > 0
-                {$locFilter}
-            GROUP BY dm.drug_concat
-            ORDER BY total_issued DESC
-        ", $params);
+        $wait = $rows['dispensed']->wait_minutes ?? null;
+        $processing = $rows['dispensed']->processing_minutes ?? null;
+        $this->avg_wait_time = $wait === null ? null : round($wait, 1);
+        $this->avg_processing_time = $processing === null ? null : round($processing, 1);
     }
 
     private function loadLocations()
     {
-        $this->locations = PharmLocation::orderBy('description')
-            ->get()
-            ->map(function ($location) {
-                $stockCount = DrugStock::where('loc_code', $location->id)
-                    ->where('stock_bal', '>', 0)
-                    ->count();
-
-                return [
-                    'id' => $location->id,
-                    'description' => $location->description,
-                    'stock_items' => $stockCount,
-                ];
-            })
-            ->toArray();
+        $counts = DrugStock::where('stock_bal', '>', 0)
+            ->groupBy('loc_code')->selectRaw('loc_code, COUNT(*) AS items')
+            ->toBase()->pluck('items', 'loc_code');
+        $locations = PharmLocation::orderBy('description')->get(['id', 'description']);
+        $this->location_options = $locations->map(fn ($loc) => [
+            'id' => (string) $loc->id, 'description' => $loc->description,
+        ])->all();
+        $this->locations = $locations->map(fn ($loc) => [
+            'id' => $loc->id,
+            'description' => $loc->description,
+            'stock_items' => (int) ($counts[$loc->id] ?? 0),
+        ])->all();
     }
 
     private function loadExpiringSoon()
@@ -383,6 +269,7 @@ class DashboardExecutive extends Component
                 {$locFilter}
             GROUP BY pds.drug_concat, pds.exp_date, pds.loc_code
             ORDER BY pds.exp_date ASC
+            OPTION (MAXDOP 1, MAX_GRANT_PERCENT = 1)
         ", $locParam);
     }
 
@@ -391,56 +278,16 @@ class DashboardExecutive extends Component
         $from = $dateFrom->format('Y-m-d H:i:s');
         $to = $dateTo->format('Y-m-d H:i:s');
 
-        $baseQuery = fn () => DrugEmergencyPurchase::whereBetween('purchase_date', [$from, $to])
-            ->when($this->isFiltered(), fn ($q) => $q->where('pharm_location_id', $this->location_id));
+        $totals = DrugEmergencyPurchase::whereBetween('purchase_date', [$from, $to])
+            ->when($this->isFiltered(), fn ($q) => $q->where('pharm_location_id', $this->location_id))
+            ->selectRaw('COUNT(*) AS purchases, SUM(total_amount) AS amount')->toBase()->first();
 
-        $this->emergency_purchase_count = $baseQuery()->count();
-        $this->emergency_purchase_total = (float) $baseQuery()->sum('total_amount');
+        $this->emergency_purchase_count = (int) $totals->purchases;
+        $this->emergency_purchase_total = (float) $totals->amount;
     }
 
-    private function loadDispensingByType($dateFrom, $dateTo)
+    private function buildDailyDispensingChart(array $results)
     {
-        $from = $dateFrom->format('Y-m-d H:i:s');
-        $to = $dateTo->format('Y-m-d H:i:s');
-
-        $locFilter = $this->isFiltered() ? "AND rxo.loc_code = ?" : "";
-        $params = $this->isFiltered() ? [$from, $to, $this->location_id] : [$from, $to];
-
-        $this->dispensing_by_type = DB::connection('hospital')->select("
-            SELECT
-                enctr.toecode as encounter_type,
-                COUNT(DISTINCT rxo.enccode) as encounter_count,
-                SUM(rxo.qtyissued) as total_qty
-            FROM hrxo rxo
-            INNER JOIN henctr enctr ON rxo.enccode = enctr.enccode
-            WHERE rxo.estatus = 'S'
-                AND rxo.dodate BETWEEN ? AND ?
-                AND rxo.qtyissued > 0
-                {$locFilter}
-            GROUP BY enctr.toecode
-            ORDER BY total_qty DESC
-        ", $params);
-    }
-
-    private function loadDailyDispensingChart()
-    {
-        $locFilter = $this->isFiltered() ? "AND rxo.loc_code = ?" : "";
-        $locParam = $this->isFiltered() ? [$this->location_id] : [];
-
-        $results = DB::connection('hospital')->select("
-            SELECT
-                CONVERT(VARCHAR(10), rxo.dodate, 120) as dispense_date,
-                COUNT(*) as order_count,
-                SUM(rxo.qtyissued) as total_qty
-            FROM hrxo rxo
-            WHERE rxo.estatus = 'S'
-                AND rxo.dodate >= DATEADD(DAY, -7, GETDATE())
-                AND rxo.qtyissued > 0
-                {$locFilter}
-            GROUP BY CONVERT(VARCHAR(10), rxo.dodate, 120)
-            ORDER BY dispense_date ASC
-        ", $locParam);
-
         $labels = [];
         $orderCounts = [];
         $qtys = [];
@@ -487,7 +334,7 @@ class DashboardExecutive extends Component
 
     public function render()
     {
-        return view('livewire.dashboard-executive')
+        return view($this->timedOut ? 'livewire.dashboard.timeout' : 'livewire.dashboard-executive', ['retryAction' => 'refreshDashboard'])
             ->layout('layouts.app', ['title' => 'Executive Dashboard']);
     }
 }
