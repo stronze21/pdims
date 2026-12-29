@@ -72,6 +72,7 @@
     stockLoading: false,
     stockLoadError: false,
     stockReady: false,
+    stockSaving: false,
     issueLoading: false,
     issueLoadError: false,
     issueReady: false,
@@ -115,6 +116,15 @@
             this.stockLoading = false;
         }
     },
+    async saveStockItem() {
+        if (this.stockSaving || !this.stockReady) return;
+        this.stockSaving = true;
+        try {
+            await this.$wire.add_item();
+        } finally {
+            this.stockSaving = false;
+        }
+    },
     closeStockDialog() {
         this.stockReady = false;
         this.$wire.showAddItemModal = false;
@@ -132,6 +142,9 @@
                     this.failedDialog = pending.model;
                     this.pendingDialog = null;
                 });
+            }
+            if (this.stockSaving && (data.components || []).some(item => JSON.parse(item.snapshot).memo.id === this.$wire.$id && (item.calls || []).some(call => call.method === 'add_item'))) {
+                fail(() => { this.stockSaving = false; });
             }
             const loadingStock = (data.components || []).some(item => JSON.parse(item.snapshot).memo.id === this.$wire.$id &amp;&amp; (item.calls || []).some(call => call.method === 'selectStock'));
             if (loadingStock) fail(({preventDefault}) => {
@@ -627,7 +640,7 @@
 
                                 @unless($opdTraining ?? false)
                                 <li>
-                                    <button type="button" x-on:click="openPreparedDialog('showPrescriptionListModal')">
+                                    <button type="button" x-on:click="openPreparedDialog('showPrescriptionListModal', 'openPrescriptionList')">
                                         <x-heroicon-o-clipboard-document-list class="w-4 h-4"/>
                                         Prescriptions
                                     </button>
@@ -645,7 +658,7 @@
 
                                 @unless($opdTraining ?? false)
                                 <li>
-                                    <button type="button" x-on:click="openPreparedDialog('showSummaryModal')">
+                                    <button type="button" x-on:click="openPreparedDialog('showSummaryModal', 'openSummary')">
                                         <x-heroicon-o-document-text class="w-4 h-4"/>
                                         Summary of Issued
                                     </button>
@@ -1120,12 +1133,12 @@
 
         {{-- The browser owns the dialog's open attribute; Livewire still updates its contents. --}}
         <dialog wire:ignore.self x-ref="addStockDialog" class="modal backdrop-blur" aria-labelledby="add-stock-title"
-            @cancel.prevent="if (!stockLoading) closeStockDialog()"
+            @cancel.prevent="if (!stockLoading && !stockSaving) closeStockDialog()"
             x-effect="if (stockReady && !$wire.showAddItemModal) closeStockDialog()">
             <div class="modal-box">
             <h2 id="add-stock-title" class="mb-5 text-xl font-bold">Add Item</h2>
             <button type="button" class="btn btn-circle btn-sm btn-ghost absolute end-2 top-2"
-                aria-label="Close" :disabled="stockLoading" @click="closeStockDialog()">×</button>
+                aria-label="Close" :disabled="stockLoading || stockSaving" @click="closeStockDialog()">×</button>
 
             <div x-show="stockLoading" x-cloak class="space-y-4" role="status">
                 <span class="sr-only">Loading stock item</span>
@@ -1149,74 +1162,47 @@
                 <div class="text-sm font-medium text-base-content/70">
                     Selected stock item
                 </div>
-                @if ($item_drug_concat)
-                    <div class="rounded-lg border border-base-300 bg-base-200/50 p-3 text-sm">
-                        <span class="font-semibold">Drug Description:</span>
-                        <span>{{ $item_drug_concat }}</span>
-                    </div>
-                @endif
-                @if (count($matched_prescription_data) > 0)
-                    <div class="rounded-lg border border-info/30 bg-info/5 p-3">
-                        <div class="mb-2 text-sm font-semibold text-info">Matching prescription data found</div>
-                        <div class="space-y-2">
-                            @foreach ($matched_prescription_data as $rxMatch)
-                                <div class="rounded border border-base-300 bg-base-100 p-2 text-sm">
-                                    <div class="flex items-center justify-between gap-2">
-                                        <div class="font-medium">{{ $rxMatch['source'] }}</div>
-                                        <div class="flex items-center gap-2">
-                                        @if (($rxMatch['order_type'] ?? '') === 'G24')
-                                            <span class="badge badge-xs badge-error">G24</span>
-                                        @elseif(($rxMatch['order_type'] ?? '') === 'OR')
-                                            <span class="badge badge-xs badge-secondary">OR</span>
-                                        @else
-                                            <span class="badge badge-xs badge-accent">Basic</span>
-                                            @endif
-                                            <span class="badge badge-xs badge-outline">Rx #{{ $rxMatch['id'] }}</span>
-                                        </div>
+                <div class="rounded-lg border border-base-300 bg-base-200/50 p-3 text-sm">
+                    <span class="font-semibold">Drug Description:</span>
+                    <span x-text="$wire.item_drug_concat"></span>
+                </div>
+                <div x-show="$wire.matched_prescription_data.length" class="rounded-lg border border-info/30 bg-info/5 p-3">
+                    <div class="mb-2 text-sm font-semibold text-info">Matching prescription data found</div>
+                    <div class="space-y-2">
+                        <template x-for="rx in $wire.matched_prescription_data" :key="rx.id">
+                            <div class="rounded border border-base-300 bg-base-100 p-2 text-sm">
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="font-medium" x-text="rx.source"></div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="badge badge-xs"
+                                            :class="rx.order_type === 'G24' ? 'badge-error' : rx.order_type === 'OR' ? 'badge-secondary' : 'badge-accent'"
+                                            x-text="['G24', 'OR'].includes(rx.order_type) ? rx.order_type : 'Basic'"></span>
+                                        <span class="badge badge-xs badge-outline" x-text="'Rx #' + rx.id"></span>
                                     </div>
-                                    <div class="mt-1 text-xs text-base-content/70">
-                                        Qty/Admin: {{ $rxMatch['qty'] }}
-                                        @if ($rxMatch['schedule_text'])
-                                            | Schedule: {{ $rxMatch['schedule_text'] }}
-                                        @endif
-                                        @if ($rxMatch['days_to_cover'])
-                                            | Days: {{ $rxMatch['days_to_cover'] }}
-                                        @endif
-                                    </div>
-                                    @if ($rxMatch['remark'] || $rxMatch['addtl_remarks'])
-                                        <div class="mt-1 text-xs text-base-content/70">
-                                            @if ($rxMatch['remark'])
-                                                <span>{{ $rxMatch['remark'] }}</span>
-                                            @endif
-                                            @if ($rxMatch['addtl_remarks'])
-                                                <span>{{ $rxMatch['remark'] ? ' | ' : '' }}{{ $rxMatch['addtl_remarks'] }}</span>
-                                            @endif
-                                        </div>
-                                    @endif
-                                    @if ($rxMatch['prescribed_by'] || $rxMatch['updated_at'])
-                                        <div class="mt-1 text-xs text-base-content/50">
-                                            @if ($rxMatch['prescribed_by'])
-                                                <span>By: {{ $rxMatch['prescribed_by'] }}</span>
-                                            @endif
-                                            @if ($rxMatch['updated_at'])
-                                                <span>{{ $rxMatch['prescribed_by'] ? ' | ' : '' }}Updated: {{ $rxMatch['updated_at'] }}</span>
-                                            @endif
-                                        </div>
-                                    @endif
                                 </div>
-                            @endforeach
-                        </div>
+                                <div class="mt-1 text-xs text-base-content/70">
+                                    Qty/Admin: <span x-text="rx.qty"></span>
+                                    <span x-show="rx.schedule_text"> | Schedule: <span x-text="rx.schedule_text"></span></span>
+                                    <span x-show="rx.days_to_cover"> | Days: <span x-text="rx.days_to_cover"></span></span>
+                                </div>
+                                <div class="mt-1 text-xs text-base-content/70" x-text="[rx.remark, rx.addtl_remarks].filter(Boolean).join(' | ')"></div>
+                                <div class="mt-1 text-xs text-base-content/50"
+                                    x-text="[rx.prescribed_by && 'By: ' + rx.prescribed_by, rx.updated_at && 'Updated: ' + rx.updated_at].filter(Boolean).join(' | ')"></div>
+                            </div>
+                        </template>
                     </div>
-                @endif
+                </div>
                 <div class="grid grid-cols-3 gap-4">
                     <div class="col-span-2" x-ref="addStockQuantity">
-                        <x-mary-input label="Quantity" wire:model.live="order_qty" type="number" min="1"
+                        <x-mary-input label="Quantity" wire:model="order_qty" type="number" min="1"
                             class="input-lg text-6xl text-center font-bold h-32 pr-4" />
                     </div>
                     <div class="space-y-2">
-                        <x-mary-input label="Unit Price" wire:model.live="unit_price" type="number" step="0.01" />
+                        <x-mary-input label="Unit Price" wire:model="unit_price" type="number" step="0.01" />
                         <div class="text-xl font-bold">
-                            <x-mary-input label="TOTAL" type="text" value="{{ number_format(((float) ($order_qty ?: 0)) * ((float) ($unit_price ?: 0)), 2) }}" readonly /></strong>
+                            <label class="label">TOTAL</label>
+                            <output class="input input-bordered flex items-center"
+                                x-text="(($wire.order_qty || 0) * ($wire.unit_price || 0)).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})"></output>
                         </div>
                     </div>
                 </div>
@@ -1229,9 +1215,13 @@
             @include('livewire.pharmacy.dispensing.uddds-schedule-fields')
             </div>
             <div class="modal-action">
-                <x-mary-button label="Cancel" @click="closeStockDialog()" x-bind:disabled="stockLoading" />
-                <x-mary-button label="Add Item" icon="o-plus" class="btn-primary" wire:click="add_item" spinner
-                    x-show="stockReady" x-cloak />
+                <x-mary-button label="Cancel" @click="closeStockDialog()" x-bind:disabled="stockLoading || stockSaving" />
+                <button type="button" class="btn btn-primary" x-show="stockReady" x-cloak
+                    :disabled="stockSaving" :aria-busy="stockSaving"
+                    @click="saveStockItem()">
+                    <span x-show="stockSaving" class="loading loading-spinner loading-sm"></span>
+                    <span x-text="stockSaving ? 'Adding...' : 'Add Item'"></span>
+                </button>
             </div>
             </div>
         </dialog>
@@ -1506,6 +1496,7 @@
 
         {{-- Prescription List Modal (All including inactive) --}}
         <x-dispensing-dialog model="showPrescriptionListModal" title="All Prescriptions" box-class="max-w-4xl">
+            @if ($showPrescriptionListModal)
             <table class="table table-xs">
                 <thead>
                     <tr class="bg-base-200">
@@ -1667,6 +1658,7 @@
                     @endif
                 </tbody>
             </table>
+            @endif
             <x-slot:actions>
                 <x-mary-button label="Close" x-on:click="dismissPreparedDialog(model, closeMethod)" />
             </x-slot:actions>
@@ -2430,12 +2422,12 @@
                 // F4 - Prescriptions list
                 if (e.key === 'F4') {
                     e.preventDefault();
-                    $wire.$el.dispatchEvent(new CustomEvent('open-dispensing-dialog', { detail: ['showPrescriptionListModal'] }));
+                    $wire.$el.dispatchEvent(new CustomEvent('open-dispensing-dialog', { detail: ['showPrescriptionListModal', 'openPrescriptionList'] }));
                 }
                 // F5 - Summary
                 if (e.key === 'F5') {
                     e.preventDefault();
-                    $wire.$el.dispatchEvent(new CustomEvent('open-dispensing-dialog', { detail: ['showSummaryModal'] }));
+                    $wire.$el.dispatchEvent(new CustomEvent('open-dispensing-dialog', { detail: ['showSummaryModal', 'openSummary'] }));
                 }
                 // F6 - Open Issued with Return in new tab
                 if (e.key === 'F6') {

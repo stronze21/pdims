@@ -359,13 +359,18 @@ class DispensingEncounter extends Component
         return app(\App\Services\Pharmacy\DrugClinicalService::class)->checkEncounter($this->decryptEnccode(), $selected);
     }
 
-    public function hydrate()
+    public function openSummary(): void
     {
-        $this->loadDispensingPrescriptionRelations();
+        $this->showSummaryModal = true;
+    }
+
+    public function openPrescriptionList(): void
+    {
+        $this->showPrescriptionListModal = true;
     }
 
     /** Livewire restores model IDs; batch the relations needed by actions and rows. */
-    protected function loadDispensingPrescriptionRelations(): void
+    protected function loadDispensingPrescriptionRelations(bool $includeHistory = false): void
     {
         $relations = [
             'active_prescription' => ['data_active.dm', 'data_active.employee'],
@@ -374,6 +379,9 @@ class DispensingEncounter extends Component
             'extra_prescriptions_all' => ['data.dm', 'data.employee', 'employee'],
         ];
         foreach ($relations as $property => $paths) {
+            if (! $includeHistory && str_ends_with($property, '_all')) {
+                continue;
+            }
             if ($this->{$property} instanceof \Illuminate\Database\Eloquent\Collection) {
                 $this->{$property}->loadMissing($paths);
             }
@@ -392,7 +400,7 @@ class DispensingEncounter extends Component
             ]);
         }
 
-        $this->loadDispensingPrescriptionRelations();
+        $this->loadDispensingPrescriptionRelations($this->showPrescriptionListModal);
 
         $enccode = $this->decryptEnccode();
 
@@ -400,13 +408,13 @@ class DispensingEncounter extends Component
 
         $stocks = $this->fetchStocks();
 
-        $summaries = DB::connection('hospital')->select("
+        $summaries = $this->showSummaryModal ? DB::connection('hospital')->select("
             SELECT drug_concat, SUM(qtyissued) qty_issued, MAX(dodtepost) last_issue
                 FROM hrxo
             JOIN hdmhdr ON hrxo.dmdcomb = hdmhdr.dmdcomb AND hrxo.dmdctr = hdmhdr.dmdctr
                 WHERE (enccode = '" . $enccode . "' OR original_enccode = '" . $enccode . "') AND estatus = 'S'
             GROUP BY drug_concat
-        ");
+        ") : [];
 
         $departments = match (true) {
             ! $this->showIssueModal => [],
@@ -430,6 +438,8 @@ class DispensingEncounter extends Component
 
     public function selectStock($id, $chrgcode, $dmdcomb, $dmdctr, $loc_code, $dmdprdte, $exp_date, $stock_bal, $unit_price, $drug_concat)
     {
+        $previousSchedule = [$this->rx_order_type, $this->uddds_choice];
+        $this->loadDispensingPrescriptionRelations();
         $this->uddds_start_date = $this->uddds_end_date = null;
         $this->uddds_choice = '1';
         $this->uddds_interval_days = 1;
@@ -448,6 +458,12 @@ class DispensingEncounter extends Component
         $this->rx_order_type = app(UdddsService::class)->normalizeOrderType($this->matched_prescription_data['order_type'] ?? 'BASIC');
 
         $this->showAddItemModal = true;
+
+        // Alpine reads the updated snapshot directly. Only schedule markup and errors need Blade.
+        if (! $this->getErrorBag()->any()
+            && ($this->toecode !== 'ADM' || $previousSchedule === [$this->rx_order_type, $this->uddds_choice])) {
+            $this->skipRender();
+        }
     }
 
     public function openUpdateQtyModal($docointkey, $qty, $unitPrice)
@@ -1997,6 +2013,8 @@ class DispensingEncounter extends Component
 
     private function findPrescriptionDataById(int|string $rxId): ?array
     {
+        $this->loadDispensingPrescriptionRelations(true);
+
         return $this->findPrescriptionDataByIdFromSet($this->active_prescription, $rxId, 'Current Encounter')
             ?? $this->findPrescriptionDataByIdFromSet($this->extra_prescriptions, $rxId, 'Previous Encounter')
             ?? $this->findPrescriptionDataByIdFromSet($this->active_prescription_all, $rxId, 'Current Encounter')
